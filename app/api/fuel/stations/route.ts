@@ -123,12 +123,17 @@ async function searchNominatim(lat: number, lng: number, radiusMiles: number): P
       display_name?: string;
       lat?: string;
       lon?: string;
+      category?: string;
+      type?: string;
+      class?: string;
     }>;
     return rows
       .map((row) => {
         const stationLat = Number(row.lat);
         const stationLng = Number(row.lon);
         if (!Number.isFinite(stationLat) || !Number.isFinite(stationLng)) return null;
+        const kind = `${row.category ?? row.class ?? ""}:${row.type ?? ""}`;
+        if (kind !== "amenity:fuel" && row.type !== "fuel") return null;
         return {
           id: `nominatim-${row.place_id ?? `${stationLat},${stationLng}`}`,
           name: row.name || row.display_name?.split(",")[0] || "Gas station",

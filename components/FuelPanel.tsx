@@ -317,6 +317,11 @@ export default function FuelPanel({
             const value = Number(event.target.value);
             if (Number.isFinite(value) && value > 0) onAreaAverage(value);
           }}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter") return;
+            const value = Number((event.target as HTMLInputElement).value);
+            if (Number.isFinite(value) && value > 0) onAreaAverage(value);
+          }}
         />
       </label>
       {areaAverage ? (

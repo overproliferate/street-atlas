@@ -461,6 +461,15 @@ button {
   font-size: 13px;
 }
 
+.editor button[type="submit"],
+.request-page button[type="submit"] {
+  border: 1px solid rgba(62, 224, 197, 0.4);
+  background: rgba(62, 224, 197, 0.16);
+  color: #d9fff7;
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
 .coord-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1134,6 +1143,11 @@ button {
     transform: none;
     bottom: 148px;
     z-index: 9;
+  }
+
+  .result-card.detail-wide {
+    top: 276px;
+    max-height: none;
   }
 
   .atlas-shell.sidebar-open .result-card,

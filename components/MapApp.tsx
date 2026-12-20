@@ -1923,7 +1923,7 @@ export default function MapApp() {
             setSidebarOpen(true);
           }}
         />
-        {sidebarTab !== "pins" && sidebarTab !== "route" && sidebarTab !== "shops" ? (
+        {sidebarTab === "calendar" || sidebarTab === "circle" || sidebarTab === "agent" ? (
           <StatusFilters
             statusFilter={statusFilter}
             agentFilter={agentFilter}

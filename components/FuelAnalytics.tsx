@@ -63,7 +63,7 @@ export default function FuelAnalytics({
       <p className="eyebrow">Travel & Gas Analytics</p>
       <div className="fuel-stats">
         <span>
-          Today {stats.today.miles.toFixed(1)} mi · {stats.today.gallons.toFixed(2)} gal · $
+          Today&apos;s Total {stats.today.miles.toFixed(1)} mi · {stats.today.gallons.toFixed(2)} gal · $
           {stats.today.costUsd.toFixed(2)}
         </span>
         <span>
