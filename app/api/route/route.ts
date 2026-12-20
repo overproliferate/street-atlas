@@ -54,7 +54,7 @@ export async function GET(request: Request) {
             name?: string;
             distance?: number;
             duration?: number;
-            maneuver?: { instruction?: string; type?: string; modifier?: string };
+            maneuver?: { instruction?: string; type?: string; modifier?: string; location?: [number, number] };
           }>;
         }>;
       }>;
@@ -69,6 +69,8 @@ export async function GET(request: Request) {
         name: step.name || "",
         distance: step.distance ?? 0,
         duration: step.duration ?? 0,
+        lng: step.maneuver?.location?.[0] ?? null,
+        lat: step.maneuver?.location?.[1] ?? null,
       })),
     );
     return Response.json({

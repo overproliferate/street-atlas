@@ -178,6 +178,27 @@ await check("robots.txt disallows the private app", async () => {
   assert(String(response.text).includes("Disallow: /"), `robots.txt was ${response.text}`);
 });
 
+await request("/api/fuel/fillups", {
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${apiKey}`,
+  },
+  body: JSON.stringify({ resetMpg: true }),
+});
+await request("/api/fuel/mileage", {
+  method: "PUT",
+  headers: {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${apiKey}`,
+  },
+  body: JSON.stringify({
+    odometerMiles: 176197,
+    gallonsOverride: 14.5,
+    tankPercent: (14.5 / 18.5) * 100,
+  }),
+});
+
 const failed = results.filter((row) => !row.ok);
 console.log(`\n${results.length - failed.length}/${results.length} smoke checks passed`);
 if (failed.length) process.exit(1);

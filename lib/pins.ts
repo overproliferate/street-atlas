@@ -1,5 +1,6 @@
 import { normalizeBusinessTag, normalizeScope } from "./scope";
 import { sanitizeShoppingItems } from "./shopping";
+import { applyHebYogurtSeed, HEB_SEEDED_KEY } from "./heb-seed";
 import { PIN_CATEGORIES, type Pin, type PinCategory } from "./types";
 
 export const PINS_STORAGE_KEY = "street-atlas.pins.v1";
@@ -79,14 +80,20 @@ export function loadPins(): Pin[] {
     const raw = window.localStorage.getItem(PINS_STORAGE_KEY);
     if (!raw) {
       if (!seeded) {
-        window.localStorage.setItem(PINS_STORAGE_KEY, JSON.stringify(DEMO_PINS));
+        const seededPins = applyHebYogurtSeed(DEMO_PINS);
+        window.localStorage.setItem(PINS_STORAGE_KEY, JSON.stringify(seededPins));
         window.localStorage.setItem(SEEDED_STORAGE_KEY, "1");
-        return DEMO_PINS;
+        window.localStorage.setItem(HEB_SEEDED_KEY, "1");
+        return seededPins;
       }
       return [];
     }
     const parsed = JSON.parse(raw) as unknown;
-    return sanitizePins(parsed);
+    const addMissingHeb = window.localStorage.getItem(HEB_SEEDED_KEY) !== "1";
+    const pins = applyHebYogurtSeed(sanitizePins(parsed), addMissingHeb);
+    window.localStorage.setItem(PINS_STORAGE_KEY, JSON.stringify(pins));
+    window.localStorage.setItem(HEB_SEEDED_KEY, "1");
+    return pins;
   } catch {
     return [];
   }

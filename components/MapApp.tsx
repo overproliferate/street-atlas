@@ -37,7 +37,7 @@ import FuelPanel from "@/components/FuelPanel";
 import ScopeToggle, { ScopeBadge, ScopeFields } from "@/components/ScopeToggle";
 import ShoppingGrid from "@/components/ShoppingGrid";
 import TripFuel, { TripTotal } from "@/components/TripFuel";
-import { markerClass, markerGlyph } from "@/components/StatusBadge";
+import StatusBadge, { markerClass, markerGlyph } from "@/components/StatusBadge";
 import { BASEMAPS, buildingPaint, styleForBasemap } from "@/lib/basemaps";
 import {
   loadCalendarEvents,
@@ -80,6 +80,16 @@ import type { AtlasItem, ItemStatus } from "@/lib/items";
 import { locationVisible, type Scope, type ScopeFilter } from "@/lib/scope";
 import { loadTrips, saveTrips, sanitizeTrip, type TripLog } from "@/lib/trips";
 import { shoppingProgress } from "@/lib/shopping";
+import {
+  loadVoiceEnabled,
+  nextSpokenStepIndex,
+  requestScreenWakeLock,
+  saveVoiceEnabled,
+  speakInstruction,
+  stopSpeaking,
+} from "@/lib/navigation";
+import { loadEbtState, saveEbtState } from "@/lib/ebt";
+import { markGreekYogurtGotten } from "@/lib/heb-seed";
 import { loadLocalItems, mergeItems, saveLocalItems, upsertLocalItem } from "@/lib/local-items";
 import {
   MAX_IMPORT_BYTES,
@@ -182,7 +192,9 @@ export default function MapApp() {
   const [localItems, setLocalItems] = useState<AtlasItem[]>(() => loadLocalItems());
   const [serverItems, setServerItems] = useState<AtlasItem[]>([]);
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>(() => loadCalendarEvents());
-  const [checkedShops, setCheckedShops] = useState<CheckedShop[]>(() => loadCheckedShops());
+  const [checkedShops, setCheckedShops] = useState<CheckedShop[]>(() =>
+    loadCheckedShops().map((shop) => ({ ...shop, shoppingItems: markGreekYogurtGotten(shop.shoppingItems) })),
+  );
   const [shopResults, setShopResults] = useState<ShopResult[]>([]);
   const [devices, setDevices] = useState<TrackedDevice[]>([]);
   const [allowlist, setAllowlist] = useState<AllowlistDevice[]>([]);
@@ -246,6 +258,21 @@ export default function MapApp() {
   const [routeError, setRouteError] = useState("");
   const [routeLoading, setRouteLoading] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(false);
+  const [voiceEnabled, setVoiceEnabled] = useState(() => loadVoiceEnabled());
+  const [currentInstruction, setCurrentInstruction] = useState("");
+  const wakeLockRef = useRef<WakeLockSentinel | null>(null);
+  const spokenStepRef = useRef(0);
+  const routeResultRef = useRef(routeResult);
+  const voiceEnabledRef = useRef(voiceEnabled);
+  const [ebtBalance, setEbtBalance] = useState(() => {
+    const balance = loadEbtState().balance;
+    return balance == null ? "" : String(balance);
+  });
+  const [ebtMealPrep, setEbtMealPrep] = useState(() => loadEbtState().mealPrep);
+  const [ebtEstimate, setEbtEstimate] = useState(() => {
+    const estimate = loadEbtState().estimatedCost;
+    return estimate == null ? "" : String(estimate);
+  });
   const [calendarDraft, setCalendarDraft] = useState({
     title: "",
     start: "",
@@ -300,6 +327,8 @@ export default function MapApp() {
   mapClickModeRef.current = mapClickMode;
   routeCoordsRef.current = routeCoords;
   liveFixRef.current = liveFix;
+  routeResultRef.current = routeResult;
+  voiceEnabledRef.current = voiceEnabled;
   basemapRef.current = basemap;
   satelliteLabelsRef.current = satelliteLabels;
 
@@ -555,9 +584,16 @@ export default function MapApp() {
         if (profileResponse.ok) {
           const body = (await profileResponse.json()) as { profile?: FuelProfile };
           if (!cancelled && body.profile) {
-            const profile = sanitizeFuelProfile(body.profile);
+            const serverProfile = sanitizeFuelProfile(body.profile);
+            const localProfile = loadFuelProfile();
+            const profile =
+              localProfile.updatedAt > serverProfile.updatedAt ? localProfile : serverProfile;
+            if (localProfile.updatedAt > serverProfile.updatedAt) {
+              void persistFuelProfile(profile);
+            }
             setFuelProfile(profile);
             setFuelGrade(profile.fuelGrade);
+            saveFuelProfile(profile);
           }
         }
         if (priceResponse.ok) {
@@ -1003,8 +1039,22 @@ export default function MapApp() {
         };
         setLiveFix(next);
         setNearbyOrigin(next);
+        const route = routeResultRef.current;
+        if (route) {
+          const spoken = nextSpokenStepIndex(route.steps, next, spokenStepRef.current, route.mode);
+          if (spoken !== spokenStepRef.current) {
+            spokenStepRef.current = spoken;
+            const instruction = route.steps[spoken]?.instruction ?? "";
+            setCurrentInstruction(instruction);
+            if (voiceEnabledRef.current && instruction) speakInstruction(instruction);
+          }
+        }
       },
-      () => setStatus("Live location permission was denied or unavailable."),
+      () => {
+        setStatus("Live location permission was denied or unavailable.");
+        setLiveEnabled(false);
+        setLiveFix(null);
+      },
       { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 },
     );
     return () => {
@@ -1014,6 +1064,35 @@ export default function MapApp() {
       }
     };
   }, [liveEnabled]);
+
+  useEffect(() => {
+    if (!routeResult) {
+      void wakeLockRef.current?.release();
+      wakeLockRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    const hold = () => {
+      void requestScreenWakeLock().then((lock) => {
+        if (cancelled) {
+          void lock?.release();
+          return;
+        }
+        wakeLockRef.current = lock;
+      });
+    };
+    hold();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") hold();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisible);
+      void wakeLockRef.current?.release();
+      wakeLockRef.current = null;
+    };
+  }, [routeResult]);
 
   async function openDraftAt(lat: number, lng: number, preset?: Partial<DraftPin>) {
     setSelectedPinId(null);
@@ -1381,6 +1460,11 @@ export default function MapApp() {
         steps: body.steps ?? [],
       });
       setRouteCoords(body.coordinates ?? []);
+      spokenStepRef.current = 0;
+      const first = body.steps?.[0]?.instruction ?? "";
+      setCurrentInstruction(first);
+      if (voiceEnabled && first) speakInstruction(first);
+      if (!liveEnabled) setLiveEnabled(true);
       const map = mapRef.current;
       if (map && body.coordinates && body.coordinates.length > 1) {
         const lngs = body.coordinates.map((pair) => pair[0]);
@@ -1407,6 +1491,9 @@ export default function MapApp() {
     setRouteCoords([]);
     setRouteError("");
     setStepsOpen(false);
+    spokenStepRef.current = 0;
+    setCurrentInstruction("");
+    stopSpeaking();
   }
 
   async function geocodeLocation(location: string): Promise<SearchHit | null> {
@@ -1818,11 +1905,15 @@ export default function MapApp() {
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${deviceKey}` },
         body: JSON.stringify(input),
       });
-      const body = (await response.json()) as { fillUp?: FillUp; avgMpg?: number; error?: string };
+      const body = (await response.json()) as { fillUp?: FillUp; avgMpg?: number; profile?: FuelProfile; error?: string };
       if (!response.ok || !body.fillUp) throw new Error(body.error || "Could not save that fill-up.");
       setFillUps((current) => [body.fillUp!, ...current]);
-      if (body.avgMpg) {
-        const next = sanitizeFuelProfile({ ...fuelProfile, avgMpg: body.avgMpg, mpgCalibratedAt: new Date().toISOString() });
+      if (body.profile) {
+        const next = sanitizeFuelProfile(body.profile);
+        setFuelProfile(next);
+        saveFuelProfile(next);
+      } else if (body.avgMpg) {
+        const next = sanitizeFuelProfile({ ...fuelProfile, avgMpg: body.avgMpg });
         setFuelProfile(next);
         saveFuelProfile(next);
       }
@@ -2155,6 +2246,20 @@ export default function MapApp() {
             onRoute={() => void getRoute()}
             onClear={clearRoute}
             onToggleSteps={() => setStepsOpen((value) => !value)}
+            voiceEnabled={voiceEnabled}
+            currentInstruction={currentInstruction}
+            onToggleVoice={() => {
+              setVoiceEnabled((value) => {
+                const next = !value;
+                saveVoiceEnabled(next);
+                if (!next) stopSpeaking();
+                return next;
+              });
+            }}
+            onRepeatInstruction={() => {
+              const text = currentInstruction || routeResult?.steps[spokenStepRef.current]?.instruction || "";
+              if (text) speakInstruction(text);
+            }}
             fuel={
               routeResult && routeResult.mode === "driving"
                 ? tripFuelCard(routeTo, {
@@ -2271,6 +2376,22 @@ export default function MapApp() {
             onDirections={(shop) => directionsHere({ label: shop.name, lat: shop.lat, lng: shop.lng })}
             onToggleChecked={toggleShopChecked}
             gasCostFor={gasCostFor}
+            ebtBalance={ebtBalance}
+            ebtMealPrep={ebtMealPrep}
+            ebtEstimate={ebtEstimate}
+            onEbtBalance={(value) => {
+              setEbtBalance(value);
+              const current = loadEbtState();
+              saveEbtState({ ...current, balance: value === "" ? null : Number(value) });
+            }}
+            onEbtMealPrep={(value) => {
+              setEbtMealPrep(value);
+              saveEbtState({ ...loadEbtState(), mealPrep: value });
+            }}
+            onEbtEstimate={(value) => {
+              setEbtEstimate(value);
+              saveEbtState({ ...loadEbtState(), estimatedCost: value === "" ? null : Number(value) });
+            }}
             onCheckedNotes={(id, notes) =>
               setCheckedShops((current) => current.map((shop) => (shop.id === id ? { ...shop, notes } : shop)))
             }
@@ -2364,6 +2485,7 @@ export default function MapApp() {
         {sidebarTab === "fuel" ? (
           <>
             <FuelPanel
+              key={fuelProfile.updatedAt}
               profile={fuelProfile}
               prices={fuelPrices}
               areaAverage={fuelAverage}
@@ -2584,6 +2706,7 @@ export default function MapApp() {
           <SheetHandle snap={sheetSnap} onSnap={setSheetSnap} onClose={() => setSelectedPinId(null)} label="Pin sheet" />
           <p className="eyebrow">{selectedPin.category}</p>
           <h3>{selectedPin.title}</h3>
+          {selectedPin.status ? <StatusBadge status={selectedPin.status} /> : null}
           <p>{selectedPin.address || `${formatCoord(selectedPin.lat)}, ${formatCoord(selectedPin.lng)}`}</p>
           {selectedPin.notes ? <p>{selectedPin.notes}</p> : null}
           <ScopeBadge scope={selectedPin.scope} businessTag={selectedPin.businessTag} />

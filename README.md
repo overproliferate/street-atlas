@@ -8,7 +8,8 @@ Interactive 3D / street-level map for public places, routes, calendar stops, sho
 - Free basemaps: OpenFreeMap Liberty, Esri satellite, OpenFreeMap Dark, Carto Voyager
 - Search by public address or `lat, lng`
 - Local pins with categories, notes, filters, and CSV/JSON import-export
-- Driving and walking routes through the public OSRM service
+- Driving and walking routes through the public OSRM service, with spoken turn-by-turn, a Voice On/Off toggle, Repeat instruction, and screen wake lock
+- Shop Finder EBT / Texas Benefits balance and Sam's Club bulk-meat pacing against meal prep
 - Browser-local calendar events and `.ics` import, with Personal / Business scope
 - Shop Finder with a Checked toggle
 - Passed / Failed / To-Do / Done badges and agent filters
@@ -20,7 +21,7 @@ Interactive 3D / street-level map for public places, routes, calendar stops, sho
 - Shopping / errand cards on every location
 - All | Personal | Business scope toggle across pins, items, calendar, shops, routes, fuel logs, and requests
 - Fuel & Gas Estimator with tank tracking, nearby stations, logged prices, trip fuel cost, and trip analytics
-- Default vehicle profile: 2008 Lexus ES 350, 18.5 gal tank, 22.9 MPG combined (19 city / 27 highway), Premium Unleaded 91–93 octane. Every field stays editable.
+- Default vehicle profile: 2008 Lexus ES 350, 18.5 gal tank, 22.9 MPG combined (19 city / 27 highway), Premium Unleaded 91–93 octane. The starting baseline is Justin's Dec 20, 2026 dashboard reading: 176,197 miles and 14.5 gallons (~78% tank). Every field stays editable in the Fuel panel.
 
 Pins, calendar events, shop checks, and local trip logs stay in this browser's `localStorage`. Shared map items, device pings, fuel profile/prices, fill-ups, and trips use the app database. Search-on-submit uses OpenStreetMap Nominatim. Typeahead suggestions use Photon.
 

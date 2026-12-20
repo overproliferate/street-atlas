@@ -4,13 +4,20 @@ import { readDeviceToken, readRequestKey, secretsEqual } from "../lib/api-auth";
 import { computeFillUpMpg, rollingMpg, sanitizeFillUp } from "../lib/fillups";
 import { coarsenPoint } from "../lib/geo";
 import {
+  DEFAULT_FUEL_PROFILE,
+  computeFuelState,
   computePremiumAreaAverage,
   destinationGasCost,
   formatGasGlance,
   premiumPricesInArea,
+  upgradeUnusedFuelBaseline,
 } from "../lib/fuel";
 import { applyTankDeduction, decideMileage, gallonsForMiles } from "../lib/mileage";
 import { parseOwnTracksPayload } from "../lib/owntracks";
+import { paceBulkBuy } from "../lib/ebt";
+import { applyHebYogurtSeed, isGreekYogurt } from "../lib/heb-seed";
+import { nextSpokenStepIndex } from "../lib/navigation";
+import { DEMO_PINS } from "../lib/pins";
 import { clientKey, hashSecret, parseForwardedHops, peerIp } from "../lib/rate-limit";
 
 test("query-string API keys are ignored", () => {
@@ -124,6 +131,22 @@ test("full-tank fill-ups compute rolling MPG and ignore partial fills", () => {
   assert.equal(rollingMpg([], "2026-12-01T00:00:00.000Z"), 22.9);
 });
 
+test("Lexus default baseline starts from the Dec 20 dashboard reading", () => {
+  assert.equal(DEFAULT_FUEL_PROFILE.odometerMiles, 176197);
+  assert.equal(DEFAULT_FUEL_PROFILE.gallonsOverride, 14.5);
+  const fuel = computeFuelState(DEFAULT_FUEL_PROFILE);
+  assert.equal(fuel.gallonsRemaining, 14.5);
+  assert.equal(Math.round(fuel.tankPercent), 78);
+  const upgraded = upgradeUnusedFuelBaseline({
+    ...DEFAULT_FUEL_PROFILE,
+    odometerMiles: 0,
+    tankPercent: 100,
+    gallonsOverride: null,
+  });
+  assert.equal(upgraded.odometerMiles, 176197);
+  assert.equal(upgraded.gallonsOverride, 14.5);
+});
+
 test("Premium area average ignores Regular prices and destination cost uses active MPG", () => {
   const prices = [
     {
@@ -169,6 +192,45 @@ test("Premium area average ignores Regular prices and destination cost uses acti
   const roundTrip = destinationGasCost({ distanceMiles: 22.9, mpg: 22.9, pricePerGallon: 3.34, tripMode: "round-trip" });
   assert.equal(Number(roundTrip.costUsd?.toFixed(2)), 6.68);
   assert.equal(formatGasGlance(2.14), "~$2.14 gas");
+});
+
+test("H-E-B Greek yogurt is seeded as already gotten", () => {
+  const pins = applyHebYogurtSeed(DEMO_PINS);
+  const heb = pins.find((pin) => /h-?e-?b/i.test(pin.title));
+  assert.ok(heb);
+  const yogurt = heb?.shoppingItems?.find((item) => isGreekYogurt(item.name));
+  assert.equal(yogurt?.status, "got");
+});
+
+test("Sam's Club bulk meat pacing splits buys against the EBT balance", () => {
+  const pace = paceBulkBuy({
+    shopName: "Sam's Club",
+    notes: "bulk beef",
+    balance: 180,
+    estimatedCost: 90,
+    lastBulkBuy: null,
+    mealPrep: "pot roast",
+  });
+  assert.equal(pace.suggested, true);
+  assert.equal(pace.meat, "beef");
+  assert.match(pace.message, /bulk chicken next month/i);
+  const fuelStop = paceBulkBuy({
+    shopName: "Sam's Club Gas Station",
+    notes: "fuel",
+    balance: 180,
+    estimatedCost: 90,
+    lastBulkBuy: null,
+    mealPrep: "pot roast",
+  });
+  assert.equal(fuelStop.message, "");
+});
+
+test("spoken navigation advances when GPS reaches the next maneuver", () => {
+  const steps = [
+    { instruction: "Head north", name: "", distance: 40, duration: 10, lat: 27.8, lng: -97.4 },
+    { instruction: "Turn left", name: "", distance: 80, duration: 20, lat: 27.8002, lng: -97.4 },
+  ];
+  assert.equal(nextSpokenStepIndex(steps, { lat: 27.8002, lng: -97.4 }, 0, "driving"), 1);
 });
 
 test("OwnTracks ingest parser accepts a location object or batch and ignores other types", () => {

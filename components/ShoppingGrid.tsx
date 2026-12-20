@@ -32,7 +32,7 @@ export default function ShoppingGrid({
   const [scope, setScope] = useState<Scope>(scopeFilter === "business" ? "business" : "personal");
   const [businessTag, setBusinessTag] = useState("");
   const visible = items.filter((item) => matchesScope(item.scope, scopeFilter));
-  const progress = shoppingProgress(visible);
+  const progress = shoppingProgress(items);
 
   function commit(next: ShoppingItem[]) {
     onChange(next, statusFromShopping(next, "todo"));

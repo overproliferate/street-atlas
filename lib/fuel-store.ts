@@ -4,6 +4,7 @@ import {
   sanitizeAreaAverage,
   sanitizeFuelPrice,
   sanitizeFuelProfile,
+  upgradeUnusedFuelBaseline,
   type FuelAreaAverage,
   type FuelPrice,
   type FuelProfile,
@@ -56,7 +57,7 @@ export async function getFuelProfile(): Promise<FuelProfile> {
   );
   const row = rows[0];
   if (!row) return DEFAULT_FUEL_PROFILE;
-  return sanitizeFuelProfile({
+  return upgradeUnusedFuelBaseline(sanitizeFuelProfile({
     vehicleName: row.vehicle_name,
     tankCapacity: row.tank_capacity,
     avgMpg: row.avg_mpg,
@@ -73,7 +74,7 @@ export async function getFuelProfile(): Promise<FuelProfile> {
     mpgCalibratedAt: row.mpg_calibrated_at ? new Date(row.mpg_calibrated_at).toISOString() : null,
     mpgResetAt: row.mpg_reset_at ? new Date(row.mpg_reset_at).toISOString() : null,
     updatedAt: new Date(row.updated_at).toISOString(),
-  });
+  }));
 }
 
 export async function saveFuelProfileRow(profile: FuelProfile): Promise<FuelProfile> {

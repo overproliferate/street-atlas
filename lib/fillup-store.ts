@@ -36,7 +36,7 @@ export async function listFillUps(): Promise<FillUp[]> {
   return rows.map(rowToFillUp).filter((row): row is FillUp => row !== null);
 }
 
-export async function recordFillUp(input: unknown): Promise<{ fillUp: FillUp; avgMpg: number }> {
+export async function recordFillUp(input: unknown): Promise<{ fillUp: FillUp; avgMpg: number; profile: Awaited<ReturnType<typeof getFuelProfile>> }> {
   const fillUp = sanitizeFillUp(input);
   if (!fillUp) throw new Error("Invalid fill-up");
   const existing = await listFillUps();
@@ -82,17 +82,17 @@ export async function recordFillUp(input: unknown): Promise<{ fillUp: FillUp; av
     ? profile.tankCapacity
     : Math.min(profile.tankCapacity, fuel.gallonsRemaining + saved.gallons);
   const nextFillUps = [saved, ...existing];
-  const avgMpg = saved.fullTank ? rollingMpg(nextFillUps, profile.mpgResetAt) : profile.avgMpg;
-  await saveFuelProfileRow({
+  const avgMpg = saved.fullTank && saved.computedMpg != null ? rollingMpg(nextFillUps, profile.mpgResetAt) : profile.avgMpg;
+  const nextProfile = await saveFuelProfileRow({
     ...profile,
     avgMpg,
     gallonsOverride: gallonsRemaining,
     tankPercent: (gallonsRemaining / profile.tankCapacity) * 100,
     odometerMiles: saved.odometerMiles ?? profile.odometerMiles,
-    mpgCalibratedAt: saved.fullTank ? new Date().toISOString() : profile.mpgCalibratedAt,
+    mpgCalibratedAt: saved.computedMpg != null ? new Date().toISOString() : profile.mpgCalibratedAt,
   });
   await sql(`update gps_mileage_state set trip_miles = 0, updated_at = now() where id = 'default'`);
-  return { fillUp: saved, avgMpg };
+  return { fillUp: saved, avgMpg, profile: nextProfile };
 }
 
 export async function resetMpgCalibration(): Promise<{ avgMpg: number }> {

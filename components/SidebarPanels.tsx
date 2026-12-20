@@ -12,6 +12,7 @@ import type { TrackedDevice } from "@/lib/devices";
 import type { AllowlistDevice } from "@/lib/allowlist";
 import { ScopeBadge, ScopeFields } from "@/components/ScopeToggle";
 import GasCost from "@/components/GasCost";
+import { paceBulkBuy } from "@/lib/ebt";
 import type { Scope } from "@/lib/scope";
 
 export type SidebarTab = "pins" | "route" | "calendar" | "shops" | "circle" | "agent" | "nearby" | "devices" | "fuel";
@@ -64,6 +65,8 @@ export type RouteStep = {
   name: string;
   distance: number;
   duration: number;
+  lat?: number | null;
+  lng?: number | null;
 };
 
 export type RouteResult = {
@@ -256,6 +259,10 @@ export function RoutePanel({
   onRoute,
   onClear,
   onToggleSteps,
+  voiceEnabled,
+  currentInstruction,
+  onToggleVoice,
+  onRepeatInstruction,
   fuel,
   tripTotal,
 }: {
@@ -278,6 +285,10 @@ export function RoutePanel({
   onRoute: () => void;
   onClear: () => void;
   onToggleSteps: () => void;
+  voiceEnabled: boolean;
+  currentInstruction: string;
+  onToggleVoice: () => void;
+  onRepeatInstruction: () => void;
   fuel?: React.ReactNode;
   tripTotal?: React.ReactNode;
 }) {
@@ -301,6 +312,24 @@ export function RoutePanel({
           Walking
         </button>
       </div>
+      <div className="pin-actions">
+        <button
+          type="button"
+          className={voiceEnabled ? "chip active" : "chip"}
+          data-testid="voice-toggle"
+          onClick={onToggleVoice}
+        >
+          {voiceEnabled ? "Voice On" : "Voice Off"}
+        </button>
+        <button type="button" data-testid="voice-repeat" onClick={onRepeatInstruction}>
+          Repeat instruction
+        </button>
+      </div>
+      {currentInstruction ? (
+        <p className="empty-copy" data-testid="voice-instruction">
+          {currentInstruction}
+        </p>
+      ) : null}
       <PlaceField
         label="From"
         value={from}
@@ -341,7 +370,7 @@ export function RoutePanel({
             {result.mode === "walking" ? "Walking" : "Driving"} · {formatMiles(result.distanceMeters)} /{" "}
             {(result.distanceMeters / 1000).toFixed(2)} km
           </span>
-          <button type="button" onClick={onToggleSteps}>
+          <button type="button" className="route-steps-toggle" onClick={onToggleSteps}>
             {stepsOpen ? "Hide steps" : "Show steps"}
           </button>
           {stepsOpen ? (
@@ -533,6 +562,12 @@ export function ShopsPanel({
   onToggleChecked,
   onCheckedNotes,
   gasCostFor,
+  ebtBalance,
+  ebtMealPrep,
+  ebtEstimate,
+  onEbtBalance,
+  onEbtMealPrep,
+  onEbtEstimate,
 }: {
   preset: ShopPresetId | "custom";
   keyword: string;
@@ -554,6 +589,12 @@ export function ShopsPanel({
   onToggleChecked: (shop: ShopResult) => void;
   onCheckedNotes: (id: string, notes: string) => void;
   gasCostFor?: (lat: number, lng: number) => number | null;
+  ebtBalance: string;
+  ebtMealPrep: string;
+  ebtEstimate: string;
+  onEbtBalance: (value: string) => void;
+  onEbtMealPrep: (value: string) => void;
+  onEbtEstimate: (value: string) => void;
 }) {
   const checkedIds = new Set(checked.filter((shop) => shop.checked).map((shop) => shop.id));
   const visible = shops.filter((shop) => {
@@ -603,6 +644,41 @@ export function ShopsPanel({
           </button>
         ))}
       </div>
+      <div className="coord-grid">
+        <label>
+          EBT / Texas Benefits balance
+          <input
+            data-testid="ebt-balance"
+            type="number"
+            min={0}
+            step="0.01"
+            value={ebtBalance}
+            onChange={(event) => onEbtBalance(event.target.value)}
+            placeholder="Monthly balance"
+          />
+        </label>
+        <label>
+          Meal-prep focus
+          <input
+            data-testid="ebt-meal-prep"
+            value={ebtMealPrep}
+            onChange={(event) => onEbtMealPrep(event.target.value)}
+            placeholder="pot roast"
+          />
+        </label>
+      </div>
+      <label>
+        Estimated bulk-buy cost
+        <input
+          data-testid="ebt-estimate"
+          type="number"
+          min={0}
+          step="0.01"
+          value={ebtEstimate}
+          onChange={(event) => onEbtEstimate(event.target.value)}
+          placeholder="Optional, for pacing"
+        />
+      </label>
       <button type="button" data-testid="shop-search" onClick={onSearch} disabled={loading}>
         {loading ? "Searching shops" : "Find shops nearby"}
       </button>
@@ -636,6 +712,17 @@ export function ShopsPanel({
                   {isChecked ? <StatusBadge status="passed" /> : <StatusBadge status="unchecked" />}
                   <ScopeBadge scope={saved?.scope} businessTag={saved?.businessTag} />
                   {gasCostFor ? <GasCost costUsd={gasCostFor(shop.lat, shop.lng)} /> : null}
+                  {(() => {
+                    const pace = paceBulkBuy({
+                      shopName: shop.name,
+                      notes: `${shop.category} ${shop.name} ${shop.tags.join(" ")} ${notes}`,
+                      balance: ebtBalance === "" ? null : Number(ebtBalance),
+                      estimatedCost: ebtEstimate === "" ? null : Number(ebtEstimate),
+                      lastBulkBuy: null,
+                      mealPrep: ebtMealPrep,
+                    });
+                    return pace.message ? <span className="ebt-pace">{pace.message}</span> : null;
+                  })()}
                 </div>
               </button>
               <div className="pin-actions">
@@ -951,6 +1038,7 @@ export function PinsPanel({
                   {pin.address ? ` · ${pin.address}` : ""}
                 </span>
                 <ScopeBadge scope={pin.scope} businessTag={pin.businessTag} />
+                {pin.status ? <StatusBadge status={pin.status} /> : null}
                 {gasCostFor ? <GasCost costUsd={gasCostFor(pin.lat, pin.lng)} /> : null}
               </div>
             </button>

@@ -76,10 +76,10 @@ export const DEFAULT_FUEL_PROFILE: FuelProfile = {
   fuelGrade: "premium",
   octaneMin: 91,
   octaneMax: 93,
-  tankPercent: 100,
-  gallonsOverride: null,
+  tankPercent: (14.5 / 18.5) * 100,
+  gallonsOverride: 14.5,
   mpgOverride: null,
-  odometerMiles: 0,
+  odometerMiles: 176197,
   primaryDeviceId: "justin-s26fe",
   mpgCalibratedAt: null,
   mpgResetAt: null,
@@ -116,6 +116,21 @@ export function isLegacyFordFocusDefault(profile: Pick<FuelProfile, "vehicleName
     profile.tankCapacity === LEGACY_FORD_FOCUS.tankCapacity &&
     profile.avgMpg === LEGACY_FORD_FOCUS.avgMpg
   );
+}
+
+export function isUnusedFuelBaseline(profile: Pick<FuelProfile, "odometerMiles" | "tankPercent" | "gallonsOverride">): boolean {
+  return profile.odometerMiles === 0 && profile.gallonsOverride == null && profile.tankPercent === 100;
+}
+
+export function upgradeUnusedFuelBaseline(profile: FuelProfile): FuelProfile {
+  if (!isUnusedFuelBaseline(profile)) return profile;
+  return {
+    ...profile,
+    tankPercent: DEFAULT_FUEL_PROFILE.tankPercent,
+    gallonsOverride: DEFAULT_FUEL_PROFILE.gallonsOverride,
+    odometerMiles: DEFAULT_FUEL_PROFILE.odometerMiles,
+    updatedAt: new Date().toISOString(),
+  };
 }
 
 export function upgradeLegacyFuelProfile(profile: FuelProfile): FuelProfile {
@@ -162,7 +177,7 @@ export function sanitizeFuelProfile(value: unknown): FuelProfile {
     tankPercent,
     gallonsOverride,
     mpgOverride,
-    odometerMiles: clampNumber(row.odometerMiles, 0, 2_000_000, DEFAULT_FUEL_PROFILE.odometerMiles),
+    odometerMiles: Math.round(clampNumber(row.odometerMiles, 0, 2_000_000, DEFAULT_FUEL_PROFILE.odometerMiles) * 10) / 10,
     primaryDeviceId:
       String(row.primaryDeviceId ?? DEFAULT_FUEL_PROFILE.primaryDeviceId)
         .trim()
@@ -235,7 +250,7 @@ export function loadFuelProfile(): FuelProfile {
   if (typeof window === "undefined") return DEFAULT_FUEL_PROFILE;
   try {
     const raw = window.localStorage.getItem(FUEL_PROFILE_KEY);
-    return raw ? sanitizeFuelProfile(JSON.parse(raw) as unknown) : DEFAULT_FUEL_PROFILE;
+    return raw ? upgradeUnusedFuelBaseline(sanitizeFuelProfile(JSON.parse(raw) as unknown)) : DEFAULT_FUEL_PROFILE;
   } catch {
     return DEFAULT_FUEL_PROFILE;
   }

@@ -80,8 +80,9 @@ export default function FuelPanel({
   onResetMpg: () => void;
 }) {
   const fuel = computeFuelState(profile);
-  const [odometerInput, setOdometerInput] = useState(String(profile.odometerMiles || ""));
+  const [odometerInput, setOdometerInput] = useState(String(profile.odometerMiles ?? 0));
   const [tankGallonsInput, setTankGallonsInput] = useState(fuel.gallonsRemaining.toFixed(2));
+  const [lastAreaAverage, setLastAreaAverage] = useState<number | null>(null);
   const [fillGallons, setFillGallons] = useState("");
   const [fillCost, setFillCost] = useState("");
   const [fillPrice, setFillPrice] = useState("");
@@ -411,7 +412,7 @@ export default function FuelPanel({
       <button type="button" data-testid="mpg-reset" onClick={onResetMpg}>
         Reset MPG to {BASELINE_MPG} baseline
       </button>
-      <div className="pin-list" data-testid="fillup-list">
+      <div className="fillup-list" data-testid="fillup-list">
         {visibleFillUps.map((row) => (
           <article key={row.id} className="pin-card">
             <strong>{row.stationName || "Fill-up"}</strong>
@@ -487,12 +488,18 @@ export default function FuelPanel({
           placeholder="Log a real area average"
           onBlur={(event) => {
             const value = Number(event.target.value);
-            if (Number.isFinite(value) && value > 0) onAreaAverage(value);
+            if (Number.isFinite(value) && value > 0 && value !== lastAreaAverage) {
+              setLastAreaAverage(value);
+              onAreaAverage(value);
+            }
           }}
           onKeyDown={(event) => {
             if (event.key !== "Enter") return;
             const value = Number((event.target as HTMLInputElement).value);
-            if (Number.isFinite(value) && value > 0) onAreaAverage(value);
+            if (Number.isFinite(value) && value > 0 && value !== lastAreaAverage) {
+              setLastAreaAverage(value);
+              onAreaAverage(value);
+            }
           }}
         />
       </label>

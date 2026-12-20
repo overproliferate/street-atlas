@@ -408,6 +408,30 @@ textarea:focus-visible {
   background: rgba(255, 255, 255, 0.03);
 }
 
+.pin-card strong,
+.pin-card span,
+.fillup-list strong,
+.fillup-list span {
+  display: block;
+}
+
+.fillup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: none;
+  overflow: visible;
+  flex: none;
+}
+
+.label-toggle input[type="checkbox"],
+.panel-stack input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  flex: none;
+}
+
 .pin-card.selected {
   border-color: rgba(62, 224, 197, 0.45);
 }
@@ -479,6 +503,14 @@ textarea:focus-visible {
   min-height: 40px;
 }
 
+.ebt-pace {
+  display: block;
+  margin-top: 4px;
+  color: #c9f6ee;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
 .category-dock button.active {
   background: rgba(78, 224, 200, 0.16);
   color: #e7fffa;
@@ -487,6 +519,12 @@ textarea:focus-visible {
 .section-switch {
   display: flex;
   gap: 6px;
+  position: sticky;
+  top: -16px;
+  z-index: 3;
+  margin: 0 -16px;
+  padding: 10px 16px 8px;
+  background: #0c141c;
 }
 
 .section-switch button {
@@ -830,6 +868,24 @@ textarea:focus-visible {
   color: var(--muted);
   font-size: 12px;
   white-space: pre-wrap;
+}
+
+.route-summary {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.route-summary strong,
+.route-summary span {
+  display: block;
+}
+
+.route-steps-toggle {
+  background: rgba(12, 20, 28, 0.92);
+  color: #e7fffa;
+  border: 1px solid rgba(78, 224, 200, 0.35);
 }
 
 .schema-box code {
@@ -1256,8 +1312,9 @@ textarea:focus-visible {
     border-radius: 10px;
   }
 
-  .atlas-shell.sidebar-open .hud {
-    left: 424px;
+  .atlas-shell.sidebar-open .hud,
+  .atlas-shell.card-open .hud {
+    display: none;
   }
 
   .atlas-shell:not(.sidebar-open) .measure-card {
@@ -1418,8 +1475,7 @@ textarea:focus-visible {
 
   .atlas-shell.sidebar-open .map-controls,
   .atlas-shell.card-open .map-controls {
-    bottom: auto;
-    top: 176px;
+    display: none;
   }
 
   .map-controls button {

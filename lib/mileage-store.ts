@@ -80,7 +80,7 @@ export async function applyGpsPing(ping: DevicePing): Promise<MileageSnapshot> {
   const tank = applyTankDeduction(fuel.gallonsRemaining, gallonsUsed, profile.tankCapacity);
   const nextProfile = await saveFuelProfileRow({
     ...profile,
-    odometerMiles: profile.odometerMiles + decision.miles,
+    odometerMiles: Math.round((profile.odometerMiles + decision.miles) * 10) / 10,
     gallonsOverride: tank.gallonsRemaining,
     tankPercent: tank.tankPercent,
   });
