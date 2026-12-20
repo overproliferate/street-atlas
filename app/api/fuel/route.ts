@@ -4,7 +4,7 @@ import { sanitizeFuelProfile } from "@/lib/fuel";
 import { allowRequest, clientKey } from "@/lib/rate-limit";
 
 export async function GET(request: Request) {
-  const denied = requireApiKey(request, { allowQuery: true });
+  const denied = requireApiKey(request);
   if (denied) return denied;
   if (!allowRequest(`fuel:${clientKey(request)}`, 120, 10 * 60 * 1000)) {
     return Response.json({ error: "Too many fuel reads. Try again in a moment." }, { status: 429 });
@@ -18,7 +18,7 @@ export async function GET(request: Request) {
 }
 
 export async function PUT(request: Request) {
-  const denied = requireApiKey(request, { allowQuery: true });
+  const denied = requireApiKey(request);
   if (denied) return denied;
   if (!allowRequest(`fuel-write:${clientKey(request)}`, 60, 10 * 60 * 1000)) {
     return Response.json({ error: "Too many fuel updates. Try again in a moment." }, { status: 429 });

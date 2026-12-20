@@ -77,7 +77,13 @@ export default function ShoppingGrid({
           const grabbed = item.status === "got" || item.status === "delivered";
           return (
             <article key={item.id} className={grabbed ? "shop-item grabbed" : "shop-item"}>
-              <button type="button" className="shop-item-photo" onClick={() => toggle(item)} data-testid="shop-item-toggle">
+              <button
+                type="button"
+                className="shop-item-photo"
+                onClick={() => toggle(item)}
+                data-testid="shop-item-toggle"
+                aria-pressed={grabbed}
+              >
                 {item.imageUrl ? (
                   // External product photos come from agent or user URLs after http(s) sanitizing.
                   // eslint-disable-next-line @next/next/no-img-element

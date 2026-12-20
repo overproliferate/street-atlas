@@ -1,0 +1,194 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readDeviceToken, readRequestKey, secretsEqual } from "../lib/api-auth";
+import { computeFillUpMpg, rollingMpg, sanitizeFillUp } from "../lib/fillups";
+import { coarsenPoint } from "../lib/geo";
+import {
+  computePremiumAreaAverage,
+  destinationGasCost,
+  formatGasGlance,
+  premiumPricesInArea,
+} from "../lib/fuel";
+import { applyTankDeduction, decideMileage, gallonsForMiles } from "../lib/mileage";
+import { parseOwnTracksPayload } from "../lib/owntracks";
+import { clientKey, hashSecret, parseForwardedHops, peerIp } from "../lib/rate-limit";
+
+test("query-string API keys are ignored", () => {
+  const request = new Request("https://street-atlas.example/api/items?key=secret&apiKey=secret");
+  assert.equal(readRequestKey(request), "");
+});
+
+test("header API keys are read from Authorization and X-API-Key", () => {
+  const bearer = new Request("https://street-atlas.example/api/items", {
+    headers: { Authorization: "Bearer header-secret" },
+  });
+  const header = new Request("https://street-atlas.example/api/items", {
+    headers: { "X-API-Key": "header-secret" },
+  });
+  assert.equal(readRequestKey(bearer), "header-secret");
+  assert.equal(readRequestKey(header), "header-secret");
+});
+
+test("device tokens come from X-Device-Token or Basic Auth, never the query string", () => {
+  const header = new Request("https://street-atlas.example/api/owntracks/ingest?token=nope", {
+    headers: { "X-Device-Token": "device-secret" },
+  });
+  const basic = new Request("https://street-atlas.example/api/owntracks/ingest", {
+    headers: { Authorization: `Basic ${Buffer.from("justin-s26fe:device-secret").toString("base64")}` },
+  });
+  assert.equal(readDeviceToken(header), "device-secret");
+  assert.equal(readDeviceToken(basic), "device-secret");
+});
+
+test("timing-safe compare rejects mismatched secrets", () => {
+  assert.equal(secretsEqual("abcd", "abcd"), true);
+  assert.equal(secretsEqual("abcd", "abce"), false);
+  assert.equal(secretsEqual("short", "longer"), false);
+});
+
+test("coordinates coarsen to 2 decimal places", () => {
+  assert.deepEqual(coarsenPoint(27.8006123, -97.3964789), { lat: 27.8, lng: -97.4 });
+});
+
+test("rate limiting ignores the leftmost X-Forwarded-For hop by default", () => {
+  const request = new Request("https://street-atlas.example/api/search", {
+    headers: { "X-Forwarded-For": "1.1.1.1, 8.8.8.8" },
+  });
+  assert.equal(peerIp(request), "direct");
+  assert.equal(clientKey(request), "ip:direct");
+  assert.deepEqual(parseForwardedHops("1.1.1.1, 8.8.8.8"), ["1.1.1.1", "8.8.8.8"]);
+});
+
+test("trusted proxy config uses the rightmost hop", () => {
+  const previous = process.env.STREET_ATLAS_TRUSTED_PROXY_HOPS;
+  process.env.STREET_ATLAS_TRUSTED_PROXY_HOPS = "1";
+  try {
+    const request = new Request("https://street-atlas.example/api/search", {
+      headers: { "X-Forwarded-For": "9.9.9.9, 10.0.0.8" },
+    });
+    assert.equal(peerIp(request), "10.0.0.8");
+  } finally {
+    if (previous == null) delete process.env.STREET_ATLAS_TRUSTED_PROXY_HOPS;
+    else process.env.STREET_ATLAS_TRUSTED_PROXY_HOPS = previous;
+  }
+});
+
+test("ingest rate-limit keys can use a hashed device token", () => {
+  const request = new Request("https://street-atlas.example/api/owntracks/ingest");
+  assert.equal(clientKey(request, { deviceToken: "abc" }), `device:${hashSecret("abc").slice(0, 32)}`);
+});
+
+test("GPS mileage ignores poor accuracy and sub-30m jitter", () => {
+  const first = decideMileage(null, { lat: 27.8, lng: -97.4, accuracy: 12, timestamp: "2026-12-20T00:00:00.000Z" });
+  assert.equal(first.reason, "first-fix");
+  const poor = decideMileage(
+    { lat: 27.8, lng: -97.4, accuracy: 12, timestamp: "2026-12-20T00:00:00.000Z" },
+    { lat: 27.81, lng: -97.4, accuracy: 80, timestamp: "2026-12-20T00:01:00.000Z" },
+  );
+  assert.equal(poor.reason, "poor-accuracy");
+  const jitter = decideMileage(
+    { lat: 27.8, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T00:00:00.000Z" },
+    { lat: 27.80005, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T00:01:00.000Z" },
+  );
+  assert.equal(jitter.reason, "jitter");
+  const moved = decideMileage(
+    { lat: 27.8, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T00:00:00.000Z" },
+    { lat: 27.81, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T00:05:00.000Z" },
+  );
+  assert.equal(moved.accepted, true);
+  assert.ok(moved.miles > 0.5);
+});
+
+test("tank deduction uses active MPG", () => {
+  const gallons = gallonsForMiles(22.9, 22.9);
+  assert.equal(Number(gallons.toFixed(3)), 1);
+  const tank = applyTankDeduction(10, 1, 18.5);
+  assert.equal(tank.gallonsRemaining, 9);
+});
+
+test("full-tank fill-ups compute rolling MPG and ignore partial fills", () => {
+  const full = sanitizeFillUp({
+    gallons: 10,
+    milesSince: 250,
+    fullTank: true,
+    stationName: "Corpus Christi",
+  });
+  assert.ok(full);
+  assert.equal(computeFillUpMpg(250, 10, true), 25);
+  assert.equal(computeFillUpMpg(250, 10, false), null);
+  const mpg = rollingMpg([
+    { ...full!, computedMpg: 24, filledAt: "2026-12-01T00:00:00.000Z" },
+    { ...full!, id: "2", computedMpg: 26, filledAt: "2026-12-10T00:00:00.000Z" },
+  ]);
+  assert.equal(mpg, 25);
+  assert.equal(rollingMpg([], "2026-12-01T00:00:00.000Z"), 22.9);
+});
+
+test("Premium area average ignores Regular prices and destination cost uses active MPG", () => {
+  const prices = [
+    {
+      id: "1",
+      stationId: "sams",
+      name: "Sam's Club Fuel",
+      lat: 27.8,
+      lng: -97.4,
+      pricePerGallon: 3.19,
+      grade: "premium" as const,
+      source: "map",
+      updatedAt: "2026-12-20T00:00:00.000Z",
+    },
+    {
+      id: "2",
+      stationId: "other",
+      name: "Nearby Premium",
+      lat: 27.81,
+      lng: -97.41,
+      pricePerGallon: 3.49,
+      grade: "premium" as const,
+      source: "map",
+      updatedAt: "2026-12-20T00:00:00.000Z",
+    },
+    {
+      id: "3",
+      stationId: "regular",
+      name: "Regular station",
+      lat: 27.8,
+      lng: -97.4,
+      pricePerGallon: 2.79,
+      grade: "regular" as const,
+      source: "map",
+      updatedAt: "2026-12-20T00:00:00.000Z",
+    },
+  ];
+  assert.equal(premiumPricesInArea(prices, { lat: 27.8, lng: -97.4 }, 10).length, 2);
+  const average = computePremiumAreaAverage(prices, { lat: 27.8, lng: -97.4 }, 10);
+  assert.equal(average?.grade, "premium");
+  assert.equal(average?.pricePerGallon, 3.34);
+  const oneWay = destinationGasCost({ distanceMiles: 22.9, mpg: 22.9, pricePerGallon: 3.34, tripMode: "one-way" });
+  assert.equal(Number(oneWay.costUsd?.toFixed(2)), 3.34);
+  const roundTrip = destinationGasCost({ distanceMiles: 22.9, mpg: 22.9, pricePerGallon: 3.34, tripMode: "round-trip" });
+  assert.equal(Number(roundTrip.costUsd?.toFixed(2)), 6.68);
+  assert.equal(formatGasGlance(2.14), "~$2.14 gas");
+});
+
+test("OwnTracks ingest parser accepts a location object or batch and ignores other types", () => {
+  const single = parseOwnTracksPayload({
+    _type: "location",
+    tid: "justin-s26fe",
+    lat: 27.8,
+    lon: -97.4,
+    acc: 12,
+    tst: 1760000000,
+  });
+  assert.equal(single.ok, true);
+  if (single.ok) assert.equal(single.pings[0]?.deviceId, "justin-s26fe");
+  const batch = parseOwnTracksPayload([
+    { _type: "location", tid: "justin-s26fe", lat: 27.8, lon: -97.4 },
+    { _type: "transition", event: "enter" },
+  ]);
+  assert.equal(batch.ok, true);
+  if (batch.ok) {
+    assert.equal(batch.pings.length, 1);
+    assert.equal(batch.ignored, 1);
+  }
+});

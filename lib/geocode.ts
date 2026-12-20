@@ -1,3 +1,4 @@
+import { coarsenPoint } from "./geo";
 import type { SearchHit } from "./types";
 
 const NOMINATIM_UA =
@@ -72,7 +73,8 @@ export async function searchNominatim(
   url.searchParams.set("addressdetails", "1");
   url.searchParams.set("limit", "6");
   if (bias) {
-    url.searchParams.set("viewbox", `${bias.lng - 0.4},${bias.lat + 0.3},${bias.lng + 0.4},${bias.lat - 0.3}`);
+    const coarse = coarsenPoint(bias.lat, bias.lng);
+    url.searchParams.set("viewbox", `${coarse.lng - 0.4},${coarse.lat + 0.3},${coarse.lng + 0.4},${coarse.lat - 0.3}`);
   }
 
   const response = await fetch(url, {
@@ -127,8 +129,9 @@ export async function suggestPhoton(
   url.searchParams.set("limit", "6");
   url.searchParams.set("lang", "en");
   if (bias) {
-    url.searchParams.set("lat", String(bias.lat));
-    url.searchParams.set("lon", String(bias.lng));
+    const coarse = coarsenPoint(bias.lat, bias.lng);
+    url.searchParams.set("lat", String(coarse.lat));
+    url.searchParams.set("lon", String(coarse.lng));
   }
 
   const response = await fetch(url, {
@@ -183,9 +186,10 @@ export async function reverseNominatim(lat: number, lng: number): Promise<string
   if (cached?.[0]?.label) return cached[0].label;
 
   await waitForNominatimSlot();
+  const coarse = coarsenPoint(lat, lng);
   const url = new URL("https://nominatim.openstreetmap.org/reverse");
-  url.searchParams.set("lat", String(lat));
-  url.searchParams.set("lon", String(lng));
+  url.searchParams.set("lat", String(coarse.lat));
+  url.searchParams.set("lon", String(coarse.lng));
   url.searchParams.set("format", "jsonv2");
 
   const response = await fetch(url, {

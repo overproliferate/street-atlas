@@ -128,10 +128,10 @@ export default function TripFuel({
 
   return (
     <div className="trip-fuel" data-testid="trip-fuel">
-      <div className="chip-row">
+      <div className="segmented" data-testid="trip-mode-toggle">
         <button
           type="button"
-          className={tripMode === "one-way" ? "chip active" : "chip"}
+          className={tripMode === "one-way" ? "active" : ""}
           data-testid="trip-one-way"
           onClick={() => onTripMode("one-way")}
         >
@@ -139,7 +139,7 @@ export default function TripFuel({
         </button>
         <button
           type="button"
-          className={tripMode === "round-trip" ? "chip active" : "chip"}
+          className={tripMode === "round-trip" ? "active" : ""}
           data-testid="trip-round-trip"
           onClick={() => onTripMode("round-trip")}
         >
@@ -155,7 +155,7 @@ export default function TripFuel({
           </strong>
           <span>
             {estimate.gallons.toFixed(2)} gal
-            {estimate.costUsd != null ? ` · $${estimate.costUsd.toFixed(2)}` : " · price not yet logged"}
+            {estimate.costUsd != null ? ` · ~$${estimate.costUsd.toFixed(2)} gas` : " · Premium area average not yet logged"}
           </span>
           <span>
             {estimate.effectiveMpg.toFixed(1)} MPG
@@ -291,17 +291,17 @@ export function TripTotal({
   return (
     <div className="trip-fuel trip-total" data-testid="trip-total">
       <p className="eyebrow">Trip Total</p>
-      <div className="chip-row">
+      <div className="segmented">
         <button
           type="button"
-          className={tripMode === "one-way" ? "chip active" : "chip"}
+          className={tripMode === "one-way" ? "active" : ""}
           onClick={() => onTripMode("one-way")}
         >
           One-Way
         </button>
         <button
           type="button"
-          className={tripMode === "round-trip" ? "chip active" : "chip"}
+          className={tripMode === "round-trip" ? "active" : ""}
           onClick={() => onTripMode("round-trip")}
         >
           Round-Trip
@@ -316,7 +316,7 @@ export function TripTotal({
           </strong>
           <span>
             {estimate.gallons.toFixed(2)} gal
-            {estimate.costUsd != null ? ` · $${estimate.costUsd.toFixed(2)}` : " · price not yet logged"}
+            {estimate.costUsd != null ? ` · ~$${estimate.costUsd.toFixed(2)} gas` : " · Premium area average not yet logged"}
           </span>
           {pricePerGallon == null ? (
             <button type="button" className="chip" onClick={onNeedPrice}>

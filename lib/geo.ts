@@ -74,3 +74,20 @@ export function formatCoord(value: number, digits = 5): string {
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
+
+export const EXTERNAL_COORD_DECIMALS = 2;
+
+export function coarsenCoordinate(value: number, decimals = EXTERNAL_COORD_DECIMALS): number {
+  const factor = 10 ** decimals;
+  return Math.round(value * factor) / factor;
+}
+
+export function coarsenPoint(lat: number, lng: number, decimals = EXTERNAL_COORD_DECIMALS): {
+  lat: number;
+  lng: number;
+} {
+  return {
+    lat: coarsenCoordinate(lat, decimals),
+    lng: coarsenCoordinate(lng, decimals),
+  };
+}

@@ -9,10 +9,55 @@ import { SHOP_PRESETS, type CheckedShop, type ShopPresetId, type ShopResult } fr
 import { PIN_CATEGORIES, type Pin, type PinCategory } from "@/lib/types";
 import { CATEGORY_COLORS } from "@/lib/types";
 import type { TrackedDevice } from "@/lib/devices";
+import type { AllowlistDevice } from "@/lib/allowlist";
 import { ScopeBadge, ScopeFields } from "@/components/ScopeToggle";
+import GasCost from "@/components/GasCost";
 import type { Scope } from "@/lib/scope";
 
 export type SidebarTab = "pins" | "route" | "calendar" | "shops" | "circle" | "agent" | "nearby" | "devices" | "fuel";
+export type SidebarCategory = "navigate" | "plan" | "live" | "settings";
+
+export const SIDEBAR_CATEGORIES: Array<{
+  id: SidebarCategory;
+  label: string;
+  sections: Array<[SidebarTab, string]>;
+}> = [
+  {
+    id: "navigate",
+    label: "Navigate",
+    sections: [
+      ["route", "Route"],
+      ["pins", "Pins"],
+      ["nearby", "Nearby"],
+    ],
+  },
+  {
+    id: "plan",
+    label: "Plan",
+    sections: [
+      ["calendar", "Calendar"],
+      ["shops", "Shopping"],
+      ["circle", "Circle"],
+    ],
+  },
+  {
+    id: "live",
+    label: "Fuel & Live",
+    sections: [
+      ["fuel", "Fuel"],
+      ["devices", "Devices"],
+    ],
+  },
+  {
+    id: "settings",
+    label: "Settings",
+    sections: [["agent", "Agent"]],
+  },
+];
+
+export function categoryForTab(tab: SidebarTab): SidebarCategory {
+  return SIDEBAR_CATEGORIES.find((category) => category.sections.some(([id]) => id === tab))?.id ?? "navigate";
+}
 
 export type RouteStep = {
   instruction: string;
@@ -37,24 +82,14 @@ export function SidebarTabs({
   tab: SidebarTab;
   onTab: (tab: SidebarTab) => void;
 }) {
-  const tabs: Array<[SidebarTab, string]> = [
-    ["pins", "Pins"],
-    ["route", "Route"],
-    ["calendar", "Calendar"],
-    ["shops", "Shops"],
-    ["circle", "Circle"],
-    ["agent", "Agent"],
-    ["nearby", "Nearby"],
-    ["devices", "Devices"],
-    ["fuel", "Fuel"],
-  ];
+  const category = SIDEBAR_CATEGORIES.find((entry) => entry.id === categoryForTab(tab)) ?? SIDEBAR_CATEGORIES[0];
   return (
-    <div className="tab-row" data-testid="sidebar-tabs">
-      {tabs.map(([id, label]) => (
+    <div className="section-switch" data-testid="sidebar-tabs">
+      {category.sections.map(([id, label]) => (
         <button
           key={id}
           type="button"
-          className={tab === id ? "chip active" : "chip"}
+          className={tab === id ? "active" : ""}
           data-testid={`tab-${id}`}
           onClick={() => onTab(id)}
         >
@@ -62,6 +97,32 @@ export function SidebarTabs({
         </button>
       ))}
     </div>
+  );
+}
+
+export function CategoryDock({
+  category,
+  open,
+  onCategory,
+}: {
+  category: SidebarCategory;
+  open: boolean;
+  onCategory: (category: SidebarCategory) => void;
+}) {
+  return (
+    <nav className="category-dock glass" data-testid="category-dock" aria-label="Street Atlas sections">
+      {SIDEBAR_CATEGORIES.filter((entry) => entry.id !== "settings").map((entry) => (
+        <button
+          key={entry.id}
+          type="button"
+          className={open && category === entry.id ? "active" : ""}
+          data-testid={`category-${entry.id}`}
+          onClick={() => onCategory(entry.id)}
+        >
+          {entry.label}
+        </button>
+      ))}
+    </nav>
   );
 }
 
@@ -122,6 +183,7 @@ export function ItemCard({
   onDirections,
   onDone,
   onStatus,
+  gasCostUsd,
 }: {
   item: AtlasItem;
   selected: boolean;
@@ -129,6 +191,7 @@ export function ItemCard({
   onDirections: () => void;
   onDone: () => void;
   onStatus: (status: ItemStatus, reason: string) => void;
+  gasCostUsd?: number | null;
 }) {
   return (
     <article className={selected ? "pin-card selected" : "pin-card"}>
@@ -141,6 +204,7 @@ export function ItemCard({
           </span>
           <StatusBadge status={item.status} />
           <ScopeBadge scope={item.scope} businessTag={item.businessTag} />
+          {gasCostUsd !== undefined ? <GasCost costUsd={gasCostUsd} /> : null}
           {item.statusReason ? <span>{item.statusReason}</span> : null}
           {item.addedByAgent ? (
             <span>
@@ -245,6 +309,7 @@ export function RoutePanel({
         onUseLocation={onUseFrom}
         picks={picks}
       />
+      <p className="empty-copy">From defaults to your current location or home until you change it.</p>
       <PlaceField
         label="To"
         value={to}
@@ -310,8 +375,10 @@ export function CalendarPanel({
   onImportIcs,
   onExport,
   onImportJson,
+  gasCostFor,
 }: {
   events: CalendarEvent[];
+  gasCostFor?: (lat: number, lng: number) => number | null;
   draft: { title: string; start: string; location: string; notes: string; scope: Scope; businessTag: string };
   onDraft: (draft: { title: string; start: string; location: string; notes: string; scope: Scope; businessTag: string }) => void;
   onScope: (id: string, scope: Scope, businessTag: string) => void;
@@ -383,6 +450,9 @@ export function CalendarPanel({
                 </span>
                 {event.completed ? <StatusBadge status="done" /> : <StatusBadge status="todo" />}
                 <ScopeBadge scope={event.scope} businessTag={event.businessTag} />
+                {gasCostFor && event.lat != null && event.lng != null ? (
+                  <GasCost costUsd={gasCostFor(event.lat, event.lng)} />
+                ) : null}
               </div>
             </button>
             <ScopeFields
@@ -462,6 +532,7 @@ export function ShopsPanel({
   onDirections,
   onToggleChecked,
   onCheckedNotes,
+  gasCostFor,
 }: {
   preset: ShopPresetId | "custom";
   keyword: string;
@@ -482,6 +553,7 @@ export function ShopsPanel({
   onDirections: (shop: ShopResult) => void;
   onToggleChecked: (shop: ShopResult) => void;
   onCheckedNotes: (id: string, notes: string) => void;
+  gasCostFor?: (lat: number, lng: number) => number | null;
 }) {
   const checkedIds = new Set(checked.filter((shop) => shop.checked).map((shop) => shop.id));
   const visible = shops.filter((shop) => {
@@ -563,6 +635,7 @@ export function ShopsPanel({
                   {shop.openingHours ? <span>{shop.openingHours}</span> : null}
                   {isChecked ? <StatusBadge status="passed" /> : <StatusBadge status="unchecked" />}
                   <ScopeBadge scope={saved?.scope} businessTag={saved?.businessTag} />
+                  {gasCostFor ? <GasCost costUsd={gasCostFor(shop.lat, shop.lng)} /> : null}
                 </div>
               </button>
               <div className="pin-actions">
@@ -827,12 +900,14 @@ export function PinsPanel({
   onExportCsv,
   onImport,
   onClearDemo,
+  gasCostFor,
 }: {
   pinFilter: string;
   categoryFilter: PinCategory | "All";
   filteredPins: Pin[];
   selectedPinId: string | null;
   demoCount: number;
+  gasCostFor?: (lat: number, lng: number) => number | null;
   onFilter: (value: string) => void;
   onCategory: (value: PinCategory | "All") => void;
   onFly: (pin: Pin) => void;
@@ -876,6 +951,7 @@ export function PinsPanel({
                   {pin.address ? ` · ${pin.address}` : ""}
                 </span>
                 <ScopeBadge scope={pin.scope} businessTag={pin.businessTag} />
+                {gasCostFor ? <GasCost costUsd={gasCostFor(pin.lat, pin.lng)} /> : null}
               </div>
             </button>
             <div className="pin-actions">
@@ -924,11 +1000,13 @@ export function NearbyPanel({
   places,
   onDirectionsFromHere,
   onFly,
+  gasCostFor,
 }: {
   live: boolean;
   places: NearbyPlace[];
   onDirectionsFromHere: (place: NearbyPlace) => void;
   onFly: (place: NearbyPlace) => void;
+  gasCostFor?: (lat: number, lng: number) => number | null;
 }) {
   return (
     <div className="panel-stack" data-testid="nearby-panel">
@@ -946,6 +1024,7 @@ export function NearbyPanel({
                 <span>
                   {place.kind} · {formatMiles(place.distanceMeters)}
                 </span>
+                {gasCostFor ? <GasCost costUsd={gasCostFor(place.lat, place.lng)} /> : null}
               </div>
             </button>
             <div className="pin-actions">
@@ -965,6 +1044,8 @@ export function DevicePanel({
   origin,
   keyInput,
   devices,
+  allowlist,
+  issuedToken,
   error,
   selectedId,
   onKeyInput,
@@ -973,10 +1054,14 @@ export function DevicePanel({
   onDirectionsTo,
   onDirectionsFrom,
   onNearby,
+  onApprove,
+  onRevoke,
 }: {
   origin: string;
   keyInput: string;
   devices: TrackedDevice[];
+  allowlist: AllowlistDevice[];
+  issuedToken: string;
   error: string;
   selectedId: string | null;
   onKeyInput: (value: string) => void;
@@ -985,13 +1070,31 @@ export function DevicePanel({
   onDirectionsTo: (device: TrackedDevice) => void;
   onDirectionsFrom: (device: TrackedDevice) => void;
   onNearby: (device: TrackedDevice) => void;
+  onApprove: (device: AllowlistDevice) => void;
+  onRevoke: (device: AllowlistDevice) => void;
 }) {
   const pingUrl = `${origin}/api/devices/ping`;
+  const ingestUrl = `${origin}/api/owntracks/ingest`;
+  const pending = allowlist.filter((device) => device.status === "pending");
+  const approved = allowlist.filter((device) => device.status === "approved");
+  const revoked = allowlist.filter((device) => device.status === "revoked");
   return (
     <div className="panel-stack" data-testid="device-panel">
       <p className="empty-copy">
         Tracked devices stay private. Paste the Street Atlas API key to load them in this tab. The key is never shown in setup URLs.
       </p>
+      <div className="schema-box" data-testid="device-allowlist">
+        <strong>Device pairing allowlist</strong>
+        <p>Unknown OwnTracks device IDs are rejected and land in Pending. Approve once to issue a pairing token.</p>
+        {issuedToken ? (
+          <p className="fuel-warning" data-testid="issued-device-token">
+            Copy this pairing token now. It is shown once: {issuedToken}
+          </p>
+        ) : null}
+        <AllowlistGroup title="Pending" devices={pending} onApprove={onApprove} onRevoke={onRevoke} />
+        <AllowlistGroup title="Approved" devices={approved} onApprove={onApprove} onRevoke={onRevoke} />
+        <AllowlistGroup title="Revoked" devices={revoked} onApprove={onApprove} onRevoke={onRevoke} />
+      </div>
       <label>
         API key for this tab
         <input
@@ -1008,13 +1111,17 @@ export function DevicePanel({
       {error ? <p className="search-error">{error}</p> : null}
       <div className="schema-box">
         <strong>Device Setup</strong>
-        <p>OwnTracks HTTP mode</p>
+        <p>Write-only OwnTracks ingest</p>
+        <code>{ingestUrl}</code>
+        <p>POST JSON with X-Device-Token or HTTP Basic Auth. Query-string tokens are rejected. Success returns [].</p>
+        <p>Admin ping API</p>
         <code>{pingUrl}</code>
         <p>Send Authorization: Bearer &lt;STREET_ATLAS_API_KEY&gt; or X-API-Key. JSON can be standard location fields or OwnTracks location payloads.</p>
         <p>Traccar Client / OsmAnd</p>
         <code>
-          {pingUrl}?id=phone1&amp;lat=&#123;0&#125;&amp;lon=&#123;1&#125;&amp;timestamp=&#123;2&#125;&amp;bearing=&#123;3&#125;&amp;speed=&#123;4&#125;&amp;batt=&#123;5&#125;&amp;key=&lt;STREET_ATLAS_API_KEY&gt;
+          {pingUrl}?id=phone1&amp;lat=&#123;0&#125;&amp;lon=&#123;1&#125;&amp;timestamp=&#123;2&#125;&amp;bearing=&#123;3&#125;&amp;speed=&#123;4&#125;&amp;batt=&#123;5&#125;
         </code>
+        <p>Put the API key in Authorization or X-API-Key. Do not put it in the query string.</p>
       </div>
       <div className="pin-list">
         {devices.map((device) => (
@@ -1044,6 +1151,47 @@ export function DevicePanel({
         ))}
         {devices.length === 0 ? <p className="empty-copy">No tracked devices loaded.</p> : null}
       </div>
+    </div>
+  );
+}
+
+function AllowlistGroup({
+  title,
+  devices,
+  onApprove,
+  onRevoke,
+}: {
+  title: string;
+  devices: AllowlistDevice[];
+  onApprove: (device: AllowlistDevice) => void;
+  onRevoke: (device: AllowlistDevice) => void;
+}) {
+  return (
+    <div className="pin-list">
+      <p className="eyebrow">{title}</p>
+      {devices.map((device) => (
+        <article key={device.deviceId} className="pin-card">
+          <strong>{device.name || device.deviceId}</strong>
+          <span>
+            {device.deviceId}
+            {device.tokenHint ? ` · token …${device.tokenHint}` : ""}
+            {device.lastSeen ? ` · ${new Date(device.lastSeen).toLocaleString()}` : ""}
+          </span>
+          <div className="pin-actions">
+            {device.status !== "approved" ? (
+              <button type="button" data-testid={`approve-${device.deviceId}`} onClick={() => onApprove(device)}>
+                Approve
+              </button>
+            ) : null}
+            {device.status !== "revoked" ? (
+              <button type="button" data-testid={`revoke-${device.deviceId}`} onClick={() => onRevoke(device)}>
+                Revoke
+              </button>
+            ) : null}
+          </div>
+        </article>
+      ))}
+      {devices.length === 0 ? <p className="empty-copy">None</p> : null}
     </div>
   );
 }

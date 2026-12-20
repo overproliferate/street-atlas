@@ -1,10 +1,11 @@
 import { requireApiKey } from "@/lib/api-auth";
 import { upsertDevice } from "@/lib/device-store";
 import { parseDevicePing } from "@/lib/devices";
+import { applyGpsPing } from "@/lib/mileage-store";
 import { allowRequest, clientKey } from "@/lib/rate-limit";
 
 async function handlePing(request: Request) {
-  const denied = requireApiKey(request, { allowQuery: true });
+  const denied = requireApiKey(request);
   if (denied) return denied;
   if (!allowRequest(`ping:${clientKey(request)}`, 240, 10 * 60 * 1000)) {
     return Response.json({ error: "Too many device pings. Try again in a moment." }, { status: 429 });
@@ -29,6 +30,7 @@ async function handlePing(request: Request) {
   }
   try {
     const device = await upsertDevice(ping);
+    await applyGpsPing(ping);
     return Response.json({ device });
   } catch {
     return Response.json({ error: "Could not store that device ping." }, { status: 500 });

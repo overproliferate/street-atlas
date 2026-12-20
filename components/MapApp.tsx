@@ -21,11 +21,17 @@ import {
   ShopsPanel,
   SidebarTabs,
   StatusFilters,
+  CategoryDock,
+  SIDEBAR_CATEGORIES,
+  categoryForTab,
   type NearbyPlace,
   type RouteResult,
+  type SidebarCategory,
   type SidebarTab,
 } from "@/components/SidebarPanels";
 import type { PlaceValue } from "@/components/PlaceField";
+import { SheetHandle, sheetClass, type SheetSnap } from "@/components/BottomSheet";
+import GasCost from "@/components/GasCost";
 import FuelAnalytics from "@/components/FuelAnalytics";
 import FuelPanel from "@/components/FuelPanel";
 import ScopeToggle, { ScopeBadge, ScopeFields } from "@/components/ScopeToggle";
@@ -41,6 +47,9 @@ import {
   type CalendarEvent,
 } from "@/lib/calendar";
 import type { TrackedDevice } from "@/lib/devices";
+import type { AllowlistDevice } from "@/lib/allowlist";
+import type { FillUp } from "@/lib/fillups";
+import type { MileageSnapshot } from "@/lib/mileage";
 import { formatWhen } from "@/lib/format";
 import {
   formatCoord,
@@ -51,7 +60,9 @@ import {
 } from "@/lib/geo";
 import {
   computeFuelState,
-  currentFuelPrice,
+  currentPremiumPrice,
+  destinationGasCost,
+  formatGasGlance,
   loadFuelPrices,
   loadFuelProfile,
   rangeRingCoordinates,
@@ -174,10 +185,16 @@ export default function MapApp() {
   const [checkedShops, setCheckedShops] = useState<CheckedShop[]>(() => loadCheckedShops());
   const [shopResults, setShopResults] = useState<ShopResult[]>([]);
   const [devices, setDevices] = useState<TrackedDevice[]>([]);
+  const [allowlist, setAllowlist] = useState<AllowlistDevice[]>([]);
+  const [issuedToken, setIssuedToken] = useState("");
+  const [fillUps, setFillUps] = useState<FillUp[]>([]);
+  const [mileage, setMileage] = useState<MileageSnapshot | null>(null);
   const [basemap, setBasemap] = useState<BasemapId>("street");
   const [satelliteLabels, setSatelliteLabels] = useState(true);
-  const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 980);
-  const [sidebarTab, setSidebarTab] = useState<SidebarTab>("pins");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sheetSnap, setSheetSnap] = useState<SheetSnap>("half");
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>("route");
+  const [layersOpen, setLayersOpen] = useState(false);
   const [dropPinMode, setDropPinMode] = useState(false);
   const [measureMode, setMeasureMode] = useState(false);
   const [mapClickMode, setMapClickMode] = useState<MapClickMode>("none");
@@ -420,10 +437,14 @@ export default function MapApp() {
     [pins, scopeFilter],
   );
   const fuelState = useMemo(() => computeFuelState(fuelProfile), [fuelProfile]);
-  const loggedPrice = useMemo(
-    () => currentFuelPrice(fuelPrices, fuelAverage, fuelGrade),
-    [fuelPrices, fuelAverage, fuelGrade],
-  );
+  const loggedPrice = useMemo(() => {
+    const origin = liveFix
+      ? { lat: liveFix.lat, lng: liveFix.lng }
+      : routeFrom
+        ? { lat: routeFrom.lat, lng: routeFrom.lng }
+        : { lat: DEFAULT_CENTER.lat, lng: DEFAULT_CENTER.lng };
+    return currentPremiumPrice(fuelPrices, fuelAverage, origin, fuelRadius);
+  }, [fuelPrices, fuelAverage, fuelRadius, liveFix, routeFrom]);
   const plannedStops = useMemo(() => {
     const stops: Array<{ label: string; lat: number; lng: number }> = [];
     for (const pin of scopePins) {
@@ -497,8 +518,13 @@ export default function MapApp() {
         });
         const body = (await response.json()) as { devices?: TrackedDevice[]; error?: string };
         if (!response.ok) throw new Error(body.error || "Could not load devices.");
+        const allowResponse = await fetch("/api/devices/allowlist", {
+          headers: { Authorization: `Bearer ${deviceKey}` },
+        });
+        const allowBody = (await allowResponse.json()) as { devices?: AllowlistDevice[] };
         if (!cancelled) {
           setDevices(body.devices ?? []);
+          if (allowResponse.ok) setAllowlist(allowBody.devices ?? []);
           setDeviceError("");
         }
       } catch (error) {
@@ -519,10 +545,12 @@ export default function MapApp() {
     async function refreshFuel() {
       try {
         const headers = { Authorization: `Bearer ${deviceKey}` };
-        const [profileResponse, priceResponse, tripResponse] = await Promise.all([
+        const [profileResponse, priceResponse, tripResponse, fillResponse, mileageResponse] = await Promise.all([
           fetch("/api/fuel", { headers }),
           fetch("/api/fuel/prices", { headers }),
           fetch("/api/trips", { headers }),
+          fetch("/api/fuel/fillups", { headers }),
+          fetch("/api/fuel/mileage", { headers }),
         ]);
         if (profileResponse.ok) {
           const body = (await profileResponse.json()) as { profile?: FuelProfile };
@@ -542,6 +570,18 @@ export default function MapApp() {
         if (tripResponse.ok) {
           const body = (await tripResponse.json()) as { trips?: TripLog[] };
           if (!cancelled) setTrips(body.trips ?? []);
+        }
+        if (fillResponse.ok) {
+          const body = (await fillResponse.json()) as { fillUps?: FillUp[] };
+          if (!cancelled) setFillUps(body.fillUps ?? []);
+        }
+        if (mileageResponse.ok) {
+          const body = (await mileageResponse.json()) as { mileage?: MileageSnapshot; profile?: FuelProfile };
+          if (!cancelled && body.mileage) setMileage(body.mileage);
+          if (!cancelled && body.profile) {
+            const profile = sanitizeFuelProfile(body.profile);
+            setFuelProfile(profile);
+          }
         }
       } catch {
         // Browser-local fuel data stays available if the shared store is locked.
@@ -707,6 +747,10 @@ export default function MapApp() {
       el.style.setProperty("--pin", CATEGORY_COLORS[pin.category]);
       el.title = pin.title;
       el.setAttribute("aria-label", pin.title);
+      const cost = document.createElement("span");
+      cost.className = "marker-gas";
+      cost.textContent = gasLabelFor(pin.lat, pin.lng);
+      el.append(cost);
       const progress = shoppingProgress(pin.shoppingItems);
       if (progress) {
         const pill = document.createElement("span");
@@ -720,7 +764,7 @@ export default function MapApp() {
       });
       return new Marker({ element: el, anchor: "bottom" }).setLngLat([pin.lng, pin.lat]).addTo(map);
     });
-  }, [scopePins, mapReady]);
+  }, [scopePins, mapReady, loggedPrice, tripMode, fuelState.avgMpg, liveFix, routeFrom]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1023,7 +1067,10 @@ export default function MapApp() {
     setSelectedDeviceId(null);
     setActiveHit(null);
     setDraft(null);
-    if (window.innerWidth <= 980) setSidebarOpen(false);
+    if (window.innerWidth <= 980) {
+      setSidebarOpen(false);
+      setSheetSnap("half");
+    }
     flyToStreet(pin.lat, pin.lng);
   }
   flyToPinRef.current = flyToPin;
@@ -1275,27 +1322,42 @@ export default function MapApp() {
     });
   }
 
+  function defaultRouteFrom(): PlaceValue {
+    if (liveFix) return { label: "Current location", lat: liveFix.lat, lng: liveFix.lng };
+    const live = currentPlace();
+    if (live) return live;
+    return { label: "Home", lat: DEFAULT_CENTER.lat, lng: DEFAULT_CENTER.lng };
+  }
+
   function directionsHere(place: PlaceValue, fromLive = false) {
-    const from = fromLive ? currentPlace() : routeFrom ?? currentPlace() ?? mapCenterPlace();
-    if (from) setRouteFrom(from);
+    const from = fromLive ? currentPlace() ?? defaultRouteFrom() : routeFrom ?? defaultRouteFrom();
+    setRouteFrom(from);
     setRouteTo(place);
     setSidebarTab("route");
     setSidebarOpen(true);
     setStatus("Destination set. Get Route when ready.");
   }
 
-  function mapCenterPlace(): PlaceValue | null {
-    const map = mapRef.current;
-    if (!map) return null;
-    const center = map.getCenter();
-    return { label: "Map center", lat: center.lat, lng: center.lng };
+  function openCategory(category: SidebarCategory) {
+    const group = SIDEBAR_CATEGORIES.find((entry) => entry.id === category) ?? SIDEBAR_CATEGORIES[0];
+    const nextTab = group.sections.some(([id]) => id === sidebarTab) ? sidebarTab : group.sections[0][0];
+    if (sidebarOpen && categoryForTab(sidebarTab) === category) {
+      setSidebarOpen(false);
+      return;
+    }
+    setSidebarTab(nextTab);
+    setSidebarOpen(true);
+    if (nextTab === "route" && !routeFrom) setRouteFrom(defaultRouteFrom());
   }
 
   async function getRoute(from = routeFrom, to = routeTo, mode = routeMode) {
-    if (!from || !to) {
-      setRouteError("Set both a From and a To place.");
+    const origin = from ?? defaultRouteFrom();
+    if (!from) setRouteFrom(origin);
+    if (!origin || !to) {
+      setRouteError("Set a destination to get a route.");
       return;
     }
+    from = origin;
     setRouteLoading(true);
     setRouteError("");
     try {
@@ -1643,7 +1705,23 @@ export default function MapApp() {
   function tripOrigin() {
     if (liveFix) return { lat: liveFix.lat, lng: liveFix.lng, label: "My live location" };
     if (routeFrom) return routeFrom;
-    return { label: "Corpus Christi start", lat: DEFAULT_CENTER.lat, lng: DEFAULT_CENTER.lng };
+    return { label: "Home", lat: DEFAULT_CENTER.lat, lng: DEFAULT_CENTER.lng };
+  }
+
+  function gasCostFor(lat: number, lng: number): number | null {
+    const origin = tripOrigin();
+    const miles = haversineMeters(origin, { lat, lng }) / 1609.344;
+    return destinationGasCost({
+      distanceMiles: miles,
+      mpg: fuelState.avgMpg,
+      pricePerGallon: loggedPrice?.pricePerGallon ?? null,
+      tripMode,
+    }).costUsd;
+  }
+
+  function gasLabelFor(lat: number | null | undefined, lng: number | null | undefined): string {
+    if (lat == null || lng == null) return formatGasGlance(null);
+    return formatGasGlance(gasCostFor(lat, lng));
   }
 
   async function persistFuelProfile(next: FuelProfile) {
@@ -1686,13 +1764,13 @@ export default function MapApp() {
 
   async function logStationPrice(station: FuelStation, pricePerGallon: number) {
     const price: FuelPrice = {
-      id: `${station.id}-${fuelGrade}`,
+      id: `${station.id}-premium`,
       stationId: station.id,
       name: station.name,
       lat: station.lat,
       lng: station.lng,
       pricePerGallon,
-      grade: fuelGrade,
+      grade: "premium",
       source: "map",
       updatedAt: new Date().toISOString(),
     };
@@ -1726,6 +1804,72 @@ export default function MapApp() {
       });
     } catch {
       // Keep the locally logged average.
+    }
+  }
+
+  async function logFillUp(input: Partial<FillUp> & { gallons: number }) {
+    if (!deviceKey) {
+      setFuelError("Paste the API key to log a fill-up to the shared store.");
+      return;
+    }
+    try {
+      const response = await fetch("/api/fuel/fillups", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${deviceKey}` },
+        body: JSON.stringify(input),
+      });
+      const body = (await response.json()) as { fillUp?: FillUp; avgMpg?: number; error?: string };
+      if (!response.ok || !body.fillUp) throw new Error(body.error || "Could not save that fill-up.");
+      setFillUps((current) => [body.fillUp!, ...current]);
+      if (body.avgMpg) {
+        const next = sanitizeFuelProfile({ ...fuelProfile, avgMpg: body.avgMpg, mpgCalibratedAt: new Date().toISOString() });
+        setFuelProfile(next);
+        saveFuelProfile(next);
+      }
+    } catch (error) {
+      setFuelError(error instanceof Error ? error.message : "Could not save that fill-up.");
+    }
+  }
+
+  async function resetMpg() {
+    if (!deviceKey) return;
+    try {
+      const response = await fetch("/api/fuel/fillups", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${deviceKey}` },
+        body: JSON.stringify({ resetMpg: true }),
+      });
+      const body = (await response.json()) as { avgMpg?: number };
+      if (!response.ok) throw new Error("Could not reset MPG.");
+      const next = sanitizeFuelProfile({
+        ...fuelProfile,
+        avgMpg: body.avgMpg ?? 22.9,
+        mpgOverride: null,
+        mpgResetAt: new Date().toISOString(),
+        mpgCalibratedAt: null,
+      });
+      setFuelProfile(next);
+      saveFuelProfile(next);
+    } catch (error) {
+      setFuelError(error instanceof Error ? error.message : "Could not reset MPG.");
+    }
+  }
+
+  async function updateAllowlist(deviceId: string, action: "approve" | "revoke") {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (deviceKey) headers.Authorization = `Bearer ${deviceKey}`;
+    try {
+      const response = await fetch("/api/devices/allowlist", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ deviceId, action }),
+      });
+      const body = (await response.json()) as { device?: AllowlistDevice; token?: string; error?: string };
+      if (!response.ok || !body.device) throw new Error(body.error || "Could not update that device.");
+      setAllowlist((current) => [body.device!, ...current.filter((row) => row.deviceId !== deviceId)]);
+      setIssuedToken(body.token ?? "");
+    } catch (error) {
+      setDeviceError(error instanceof Error ? error.message : "Could not update that device.");
     }
   }
 
@@ -1766,7 +1910,7 @@ export default function MapApp() {
         knownRoute={options?.knownRoute}
         profile={fuelProfile}
         pricePerGallon={loggedPrice?.pricePerGallon ?? null}
-        priceLabel={loggedPrice?.label}
+        priceLabel={loggedPrice?.label ?? "Premium area average"}
         tripMode={tripMode}
         onTripMode={setTripMode}
         onNeedPrice={() => {
@@ -1796,17 +1940,10 @@ export default function MapApp() {
   );
 
   return (
-    <div className={`atlas-shell ${sidebarOpen ? "sidebar-open" : ""} ${cardOpen ? "card-open" : ""}`}>
+    <div className={`atlas-shell ${sidebarOpen ? "sidebar-open" : ""} ${cardOpen ? "card-open" : ""} ${sheetClass(sheetSnap)}`}>
       <div ref={mapNodeRef} className="map-canvas" data-testid="map-canvas" />
 
       <header className="top-bar glass">
-        <div className="brand">
-          <span className="brand-mark" />
-          <div>
-            <strong>Street Atlas</strong>
-            <span>Corpus Christi · 3D</span>
-          </div>
-        </div>
         <form
           className="search-wrap"
           onSubmit={(event) => {
@@ -1832,7 +1969,7 @@ export default function MapApp() {
                 setSearchOpen(false);
               }, 120);
             }}
-            placeholder="Place, address, or lat, lng"
+            placeholder="Search a place"
             autoComplete="off"
           />
           <button type="submit" disabled={searching}>
@@ -1856,71 +1993,60 @@ export default function MapApp() {
           ) : null}
           {searchError ? <p className="search-error">{searchError}</p> : null}
         </form>
-        <div className="top-actions">
-          <button
-            type="button"
-            className={dropPinMode ? "active" : ""}
-            data-testid="drop-pin"
-            onClick={() => {
-              setDropPinMode((value) => !value);
-              setMeasureMode(false);
-              setMapClickMode(dropPinMode ? "none" : "pin");
-            }}
-          >
-            Drop Pin
-          </button>
-          <button
-            type="button"
-            className={measureMode ? "active" : ""}
-            data-testid="measure-toggle"
-            onClick={() => {
-              setMeasureMode((value) => !value);
-              setDropPinMode(false);
-              setMapClickMode(measureMode ? "none" : "measure");
-            }}
-          >
-            Measure
-          </button>
-          <button
-            type="button"
-            className={liveEnabled ? "active" : ""}
-            data-testid="live-gps"
-            onClick={() => {
-              setLiveEnabled((value) => {
-                if (value) {
-                  setLiveFix(null);
-                  return false;
-                }
-                if (!navigator.geolocation) {
-                  setStatus("Geolocation is not available in this browser.");
-                  return false;
-                }
-                return true;
-              });
-            }}
-          >
-            {liveEnabled ? "My Location On" : "My Location"}
-          </button>
-          <button type="button" onClick={() => setSidebarOpen((value) => !value)}>
-            {sidebarOpen ? "Hide Tools" : "Tools"}
-          </button>
-        </div>
         <ScopeToggle value={scopeFilter} onChange={setScopeFilter} testId="top-scope-toggle" />
+        <button
+          type="button"
+          className={`icon-button ${sidebarOpen && sidebarTab === "agent" ? "active" : ""}`}
+          data-testid="settings-toggle"
+          aria-label="Settings and agent"
+          onClick={() => openCategory("settings")}
+        >
+          Settings
+        </button>
       </header>
 
       <aside className={`sidebar glass ${sidebarOpen ? "open" : ""}`} data-testid="pin-sidebar">
+        <SheetHandle
+          snap={sheetSnap}
+          onSnap={setSheetSnap}
+          onClose={() => setSidebarOpen(false)}
+          label="Tools sheet"
+        />
         <div className="sidebar-head">
           <div>
             <p className="eyebrow">Street Atlas</p>
-            <h2>{sidebarTab === "pins" ? "Pins & notes" : sidebarTab[0].toUpperCase() + sidebarTab.slice(1)}</h2>
+            <h2>
+              {sidebarTab === "pins"
+                ? "Pins"
+                : sidebarTab === "shops"
+                  ? "Shopping"
+                  : sidebarTab === "fuel"
+                    ? "Fuel"
+                    : sidebarTab === "devices"
+                      ? "Live devices"
+                      : sidebarTab === "agent"
+                        ? "Settings"
+                        : sidebarTab[0].toUpperCase() + sidebarTab.slice(1)}
+            </h2>
           </div>
-          <span>{sidebarTab === "pins" ? filteredPins.length : visibleItems.length}</span>
+          <div className="sidebar-head-actions">
+            <span>{sidebarTab === "pins" ? filteredPins.length : visibleItems.length}</span>
+            <button
+              type="button"
+              className="sidebar-collapse"
+              data-testid="sidebar-collapse"
+              onClick={() => setSidebarOpen(false)}
+            >
+              Collapse
+            </button>
+          </div>
         </div>
         <SidebarTabs
           tab={sidebarTab}
           onTab={(tab) => {
             setSidebarTab(tab);
             setSidebarOpen(true);
+            if (tab === "route" && !routeFrom) setRouteFrom(defaultRouteFrom());
           }}
         />
         {sidebarTab === "calendar" || sidebarTab === "circle" || sidebarTab === "agent" ? (
@@ -1932,6 +2058,54 @@ export default function MapApp() {
             onAgent={setAgentFilter}
           />
         ) : null}
+        {sidebarTab === "pins" || sidebarTab === "route" || sidebarTab === "nearby" ? (
+          <div className="chip-row quiet-tools">
+            <button
+              type="button"
+              className={dropPinMode ? "chip active" : "chip"}
+              data-testid="drop-pin"
+              onClick={() => {
+                setDropPinMode((value) => !value);
+                setMeasureMode(false);
+                setMapClickMode(dropPinMode ? "none" : "pin");
+              }}
+            >
+              Drop Pin
+            </button>
+            <button
+              type="button"
+              className={measureMode ? "chip active" : "chip"}
+              data-testid="measure-toggle"
+              onClick={() => {
+                setMeasureMode((value) => !value);
+                setDropPinMode(false);
+                setMapClickMode(measureMode ? "none" : "measure");
+              }}
+            >
+              Measure
+            </button>
+            <button
+              type="button"
+              className={liveEnabled ? "chip active" : "chip"}
+              data-testid="live-gps"
+              onClick={() => {
+                setLiveEnabled((value) => {
+                  if (value) {
+                    setLiveFix(null);
+                    return false;
+                  }
+                  if (!navigator.geolocation) {
+                    setStatus("Geolocation is not available in this browser.");
+                    return false;
+                  }
+                  return true;
+                });
+              }}
+            >
+              {liveEnabled ? "Location on" : "My Location"}
+            </button>
+          </div>
+        ) : null}
         {sidebarTab === "pins" ? (
           <PinsPanel
             pinFilter={pinFilter}
@@ -1939,6 +2113,7 @@ export default function MapApp() {
             filteredPins={filteredPins}
             selectedPinId={selectedPinId}
             demoCount={demoCount}
+            gasCostFor={gasCostFor}
             onFilter={setPinFilter}
             onCategory={setCategoryFilter}
             onFly={flyToPin}
@@ -1952,7 +2127,7 @@ export default function MapApp() {
         ) : null}
         {sidebarTab === "route" ? (
           <RoutePanel
-            from={routeFrom}
+            from={routeFrom ?? defaultRouteFrom()}
             to={routeTo}
             mode={routeMode}
             picks={placePicks}
@@ -2055,6 +2230,7 @@ export default function MapApp() {
             onExport={() =>
               downloadText("street-atlas-calendar.json", JSON.stringify(calendarEvents, null, 2), "application/json")
             }
+            gasCostFor={gasCostFor}
             onImportJson={(file) => {
               void file.text().then((text) => {
                 try {
@@ -2094,6 +2270,7 @@ export default function MapApp() {
             }}
             onDirections={(shop) => directionsHere({ label: shop.name, lat: shop.lat, lng: shop.lng })}
             onToggleChecked={toggleShopChecked}
+            gasCostFor={gasCostFor}
             onCheckedNotes={(id, notes) =>
               setCheckedShops((current) => current.map((shop) => (shop.id === id ? { ...shop, notes } : shop)))
             }
@@ -2171,6 +2348,7 @@ export default function MapApp() {
           <NearbyPanel
             live={Boolean(liveFix || nearbyOrigin)}
             places={nearbyPlaces}
+            gasCostFor={gasCostFor}
             onFly={(place) => flyToStreet(place.lat, place.lng)}
             onDirectionsFromHere={(place) => {
               const origin = nearbyOrigin ?? liveFix;
@@ -2214,6 +2392,11 @@ export default function MapApp() {
               onAreaAverage={(price) => void logAreaAverage(price)}
               onFly={(station) => flyToStreet(station.lat, station.lng)}
               onDirections={(station) => directionsHere({ label: station.name, lat: station.lat, lng: station.lng })}
+              mileage={mileage}
+              fillUps={fillUps}
+              scopeFilter={scopeFilter}
+              onFillUp={(fillUp) => void logFillUp(fillUp)}
+              onResetMpg={() => void resetMpg()}
             />
             <FuelAnalytics
               trips={trips}
@@ -2238,6 +2421,8 @@ export default function MapApp() {
             origin={typeof window === "undefined" ? "" : window.location.origin}
             keyInput={deviceKeyInput}
             devices={devices}
+            allowlist={allowlist}
+            issuedToken={issuedToken}
             error={deviceError}
             selectedId={selectedDeviceId}
             onKeyInput={setDeviceKeyInput}
@@ -2265,6 +2450,8 @@ export default function MapApp() {
               });
               setSidebarTab("nearby");
             }}
+            onApprove={(device) => void updateAllowlist(device.deviceId, "approve")}
+            onRevoke={(device) => void updateAllowlist(device.deviceId, "revoke")}
           />
         ) : null}
         <input
@@ -2280,20 +2467,25 @@ export default function MapApp() {
         />
       </aside>
 
-      <div className="layer-picker glass" data-testid="layer-picker">
-        {BASEMAPS.map((layer) => (
-          <button
-            key={layer.id}
-            type="button"
-            data-testid={`layer-${layer.id}`}
-            className={basemap === layer.id ? "active" : ""}
-            onClick={() => setBasemap(layer.id)}
-          >
-            <strong>{layer.label}</strong>
-            <span>{layer.hint}</span>
-          </button>
-        ))}
-        {basemap === "satellite" ? (
+      <div className={`layer-picker glass ${layersOpen ? "open" : ""}`} data-testid="layer-picker">
+        <button type="button" data-testid="layers-toggle" onClick={() => setLayersOpen((value) => !value)}>
+          Layers
+        </button>
+        {layersOpen
+          ? BASEMAPS.map((layer) => (
+              <button
+                key={layer.id}
+                type="button"
+                data-testid={`layer-${layer.id}`}
+                className={basemap === layer.id ? "active" : ""}
+                onClick={() => setBasemap(layer.id)}
+              >
+                <strong>{layer.label}</strong>
+                <span>{layer.hint}</span>
+              </button>
+            ))
+          : null}
+        {layersOpen && basemap === "satellite" ? (
           <label className="label-toggle">
             <input
               type="checkbox"
@@ -2304,6 +2496,12 @@ export default function MapApp() {
           </label>
         ) : null}
       </div>
+
+      <CategoryDock
+        category={categoryForTab(sidebarTab)}
+        open={sidebarOpen}
+        onCategory={openCategory}
+      />
 
       <div className="map-controls glass">
         <button type="button" data-testid="toggle-3d" onClick={toggleEyeLevel}>
@@ -2331,6 +2529,7 @@ export default function MapApp() {
 
       {measureMode || measurePoints.length > 0 ? (
         <div className="measure-card glass" data-testid="measure-card">
+          <SheetHandle snap={sheetSnap} onSnap={setSheetSnap} onClose={() => setMeasurePoints([])} label="Measure sheet" />
           <p className="eyebrow">Distance</p>
           <strong>
             {measureSummary.total.miles} mi · {measureSummary.total.feet} ft · {measureSummary.total.kilometers} km
@@ -2347,9 +2546,11 @@ export default function MapApp() {
 
       {activeHit ? (
         <div className="result-card glass" data-testid="search-result">
+          <SheetHandle snap={sheetSnap} onSnap={setSheetSnap} onClose={() => setActiveHit(null)} label="Location sheet" />
           <p className="eyebrow">Search result</p>
           <h3>{activeHit.name}</h3>
           <p>{activeHit.label}</p>
+          <GasCost costUsd={gasCostFor(activeHit.lat, activeHit.lng)} testId="search-gas-cost" />
           <div className="card-actions">
             <button
               type="button"
@@ -2380,11 +2581,13 @@ export default function MapApp() {
 
       {selectedPin && !draft ? (
         <div className="result-card glass detail-wide" data-testid="pin-detail">
+          <SheetHandle snap={sheetSnap} onSnap={setSheetSnap} onClose={() => setSelectedPinId(null)} label="Pin sheet" />
           <p className="eyebrow">{selectedPin.category}</p>
           <h3>{selectedPin.title}</h3>
           <p>{selectedPin.address || `${formatCoord(selectedPin.lat)}, ${formatCoord(selectedPin.lng)}`}</p>
           {selectedPin.notes ? <p>{selectedPin.notes}</p> : null}
           <ScopeBadge scope={selectedPin.scope} businessTag={selectedPin.businessTag} />
+          <GasCost costUsd={gasCostFor(selectedPin.lat, selectedPin.lng)} testId="pin-gas-cost" />
           {tripFuelCard(
             { lat: selectedPin.lat, lng: selectedPin.lng, label: selectedPin.title },
             {
@@ -2427,6 +2630,7 @@ export default function MapApp() {
 
       {selectedItem && !draft ? (
         <div className="result-card glass detail-wide" data-testid="item-detail">
+          <SheetHandle snap={sheetSnap} onSnap={setSheetSnap} onClose={() => setSelectedItemId(null)} label="Item sheet" />
           <p className="eyebrow">{selectedItem.type.replace("_", " ")}</p>
           <h3>{selectedItem.title}</h3>
           <p>{selectedItem.statusReason || selectedItem.itemsToGetOrDo || selectedItem.address}</p>
@@ -2437,6 +2641,9 @@ export default function MapApp() {
             </p>
           ) : null}
           <ScopeBadge scope={selectedItem.scope} businessTag={selectedItem.businessTag} />
+          {selectedItem.lat != null && selectedItem.lng != null ? (
+            <GasCost costUsd={gasCostFor(selectedItem.lat, selectedItem.lng)} testId="item-gas-cost" />
+          ) : null}
           {selectedItem.lat != null && selectedItem.lng != null
             ? tripFuelCard(
                 { lat: selectedItem.lat, lng: selectedItem.lng, label: selectedItem.title },
@@ -2487,8 +2694,17 @@ export default function MapApp() {
 
       {selectedCalendar && !draft ? (
         <div className="result-card glass detail-wide" data-testid="calendar-detail">
+          <SheetHandle
+            snap={sheetSnap}
+            onSnap={setSheetSnap}
+            onClose={() => setSelectedCalendarId(null)}
+            label="Appointment sheet"
+          />
           <p className="eyebrow">Appointment</p>
           <h3>{selectedCalendar.title}</h3>
+          {selectedCalendar.lat != null && selectedCalendar.lng != null ? (
+            <GasCost costUsd={gasCostFor(selectedCalendar.lat, selectedCalendar.lng)} testId="calendar-gas-cost" />
+          ) : null}
           <p>{selectedCalendar.location || selectedCalendar.address}</p>
           <ScopeBadge scope={selectedCalendar.scope} businessTag={selectedCalendar.businessTag} />
           <ScopeFields
@@ -2546,9 +2762,11 @@ export default function MapApp() {
 
       {selectedShop && !draft ? (
         <div className="result-card glass detail-wide" data-testid="shop-detail">
+          <SheetHandle snap={sheetSnap} onSnap={setSheetSnap} onClose={() => setSelectedShopId(null)} label="Shop sheet" />
           <p className="eyebrow">Shop</p>
           <h3>{selectedShop.name}</h3>
           <p>{selectedShop.address}</p>
+          <GasCost costUsd={gasCostFor(selectedShop.lat, selectedShop.lng)} testId="shop-gas-cost" />
           <ScopeBadge
             scope={checkedShops.find((shop) => shop.id === selectedShop.id)?.scope}
             businessTag={checkedShops.find((shop) => shop.id === selectedShop.id)?.businessTag}
@@ -2618,6 +2836,12 @@ export default function MapApp() {
 
       {selectedDevice ? (
         <div className="result-card glass" data-testid="device-detail">
+          <SheetHandle
+            snap={sheetSnap}
+            onSnap={setSheetSnap}
+            onClose={() => setSelectedDeviceId(null)}
+            label="Device sheet"
+          />
           <p className="eyebrow">Tracked device</p>
           <h3>{selectedDevice.name}</h3>
           <p>Last seen {new Date(selectedDevice.lastSeen).toLocaleString()}</p>

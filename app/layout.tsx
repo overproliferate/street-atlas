@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { IBM_Plex_Mono, Outfit } from "next/font/google";
 import "./globals.css";
 
@@ -17,6 +17,14 @@ export const metadata: Metadata = {
   title: "Street Atlas",
   description:
     "Interactive 3D street-level map for public places, routes, calendar stops, shops, fuel estimates, and inner-circle requests.",
+  robots: { index: false, follow: false },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  themeColor: "#081018",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

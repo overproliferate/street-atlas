@@ -1,30 +1,13 @@
 import { requireViewerOrApiKey } from "@/lib/api-auth";
 import { insertItem, newItemId } from "@/lib/item-store";
 import { sanitizeItemInput, type AtlasItem } from "@/lib/items";
+import { allowRequest, clientKey } from "@/lib/rate-limit";
 import { sanitizeShoppingItems } from "@/lib/shopping";
-
-const hits = new Map<string, number[]>();
-
-function clientKey(request: Request): string {
-  return request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
-}
-
-function allow(key: string): boolean {
-  const now = Date.now();
-  const recent = (hits.get(key) ?? []).filter((stamp) => now - stamp < 60 * 60 * 1000);
-  if (recent.length >= 8) {
-    hits.set(key, recent);
-    return false;
-  }
-  recent.push(now);
-  hits.set(key, recent);
-  return true;
-}
 
 export async function POST(request: Request) {
   const denied = await requireViewerOrApiKey(request);
   if (denied) return denied;
-  if (!allow(clientKey(request))) {
+  if (!allowRequest(`requests:${clientKey(request)}`, 8, 60 * 60 * 1000)) {
     return Response.json({ error: "Too many requests. Try again later." }, { status: 429 });
   }
   let body: unknown;

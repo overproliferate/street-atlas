@@ -13,11 +13,13 @@ export default function ScopeToggle({
   testId?: string;
 }) {
   return (
-    <div className="scope-toggle" data-testid={testId ?? "scope-toggle"}>
+    <div className="scope-toggle" data-testid={testId ?? "scope-toggle"} role="tablist" aria-label="Scope">
       {(["all", "personal", "business"] as const).map((scope) => (
         <button
           key={scope}
           type="button"
+          role="tab"
+          aria-selected={value === scope}
           className={value === scope ? "active" : ""}
           data-testid={`${testId ?? "scope"}-${scope}`}
           onClick={() => onChange(scope)}

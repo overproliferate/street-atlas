@@ -22,6 +22,10 @@ export type FuelProfile = {
   tankPercent: number;
   gallonsOverride: number | null;
   mpgOverride: number | null;
+  odometerMiles: number;
+  primaryDeviceId: string;
+  mpgCalibratedAt: string | null;
+  mpgResetAt: string | null;
   updatedAt: string;
 };
 
@@ -75,6 +79,10 @@ export const DEFAULT_FUEL_PROFILE: FuelProfile = {
   tankPercent: 100,
   gallonsOverride: null,
   mpgOverride: null,
+  odometerMiles: 0,
+  primaryDeviceId: "justin-s26fe",
+  mpgCalibratedAt: null,
+  mpgResetAt: null,
   updatedAt: "2026-01-01T00:00:00.000Z",
 };
 
@@ -117,6 +125,10 @@ export function upgradeLegacyFuelProfile(profile: FuelProfile): FuelProfile {
     tankPercent: profile.tankPercent,
     gallonsOverride: profile.gallonsOverride,
     mpgOverride: profile.mpgOverride,
+    odometerMiles: profile.odometerMiles,
+    primaryDeviceId: profile.primaryDeviceId,
+    mpgCalibratedAt: profile.mpgCalibratedAt,
+    mpgResetAt: profile.mpgResetAt,
     updatedAt: new Date().toISOString(),
   };
 }
@@ -150,6 +162,13 @@ export function sanitizeFuelProfile(value: unknown): FuelProfile {
     tankPercent,
     gallonsOverride,
     mpgOverride,
+    odometerMiles: clampNumber(row.odometerMiles, 0, 2_000_000, DEFAULT_FUEL_PROFILE.odometerMiles),
+    primaryDeviceId:
+      String(row.primaryDeviceId ?? DEFAULT_FUEL_PROFILE.primaryDeviceId)
+        .trim()
+        .slice(0, 80) || DEFAULT_FUEL_PROFILE.primaryDeviceId,
+    mpgCalibratedAt: row.mpgCalibratedAt ? String(row.mpgCalibratedAt) : null,
+    mpgResetAt: row.mpgResetAt ? String(row.mpgResetAt) : null,
     updatedAt: String(row.updatedAt ?? new Date().toISOString()),
   });
 }
@@ -335,6 +354,61 @@ export type TripFuelEstimate = {
   formula: string;
 };
 
+export const PREMIUM_GRADE: FuelGrade = "premium";
+
+export function premiumPricesInArea(
+  prices: FuelPrice[],
+  origin: { lat: number; lng: number } | null,
+  radiusMiles = 10,
+): FuelPrice[] {
+  const radiusMeters = radiusMiles * 1609.344;
+  return prices.filter((price) => {
+    if (price.grade !== PREMIUM_GRADE) return false;
+    if (!origin || price.lat == null || price.lng == null) return true;
+    const meters = Math.hypot(
+      (price.lat - origin.lat) * 111320,
+      (price.lng - origin.lng) * 111320 * Math.cos((origin.lat * Math.PI) / 180),
+    );
+    return meters <= radiusMeters * 1.15;
+  });
+}
+
+export function computePremiumAreaAverage(
+  prices: FuelPrice[],
+  origin: { lat: number; lng: number } | null,
+  radiusMiles = 10,
+): FuelAreaAverage | null {
+  const rows = premiumPricesInArea(prices, origin, radiusMiles);
+  if (rows.length === 0) return null;
+  const average = rows.reduce((sum, row) => sum + row.pricePerGallon, 0) / rows.length;
+  return {
+    pricePerGallon: Math.round(average * 1000) / 1000,
+    grade: PREMIUM_GRADE,
+    source: `${rows.length} tracked Premium station${rows.length === 1 ? "" : "s"}`,
+    updatedAt: rows.map((row) => row.updatedAt).sort().at(-1) ?? new Date().toISOString(),
+  };
+}
+
+export function destinationGasCost(input: {
+  distanceMiles: number;
+  mpg: number;
+  pricePerGallon: number | null;
+  tripMode?: TripMode;
+}): { miles: number; gallons: number; costUsd: number | null } {
+  const miles = Math.max(0, input.distanceMiles) * (input.tripMode === "round-trip" ? 2 : 1);
+  const gallons = input.mpg > 0 ? miles / input.mpg : 0;
+  return {
+    miles,
+    gallons,
+    costUsd: input.pricePerGallon != null ? gallons * input.pricePerGallon : null,
+  };
+}
+
+export function formatGasGlance(costUsd: number | null): string {
+  if (costUsd == null) return "gas price needed";
+  return `~$${costUsd.toFixed(2)} gas`;
+}
+
 export function currentFuelPrice(
   prices: FuelPrice[],
   areaAverage: FuelAreaAverage | null,
@@ -348,6 +422,20 @@ export function currentFuelPrice(
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
   if (!latest) return null;
   return { pricePerGallon: latest.pricePerGallon, label: latest.name || "logged station" };
+}
+
+export function currentPremiumPrice(
+  prices: FuelPrice[],
+  areaAverage: FuelAreaAverage | null,
+  origin: { lat: number; lng: number } | null,
+  radiusMiles = 10,
+): { pricePerGallon: number; label: string } | null {
+  const computed = computePremiumAreaAverage(prices, origin, radiusMiles);
+  if (computed) return { pricePerGallon: computed.pricePerGallon, label: "Premium area average" };
+  if (areaAverage && areaAverage.grade === PREMIUM_GRADE) {
+    return { pricePerGallon: areaAverage.pricePerGallon, label: "Premium area average" };
+  }
+  return currentFuelPrice(prices, areaAverage, PREMIUM_GRADE);
 }
 
 export function estimateTripFuel(input: {

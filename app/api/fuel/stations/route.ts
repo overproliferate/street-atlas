@@ -1,4 +1,4 @@
-import { haversineMeters } from "@/lib/geo";
+import { coarsenPoint, haversineMeters } from "@/lib/geo";
 import type { FuelStation } from "@/lib/fuel";
 import { allowRequest, clientKey } from "@/lib/rate-limit";
 
@@ -23,11 +23,12 @@ export async function GET(request: Request) {
     return Response.json({ error: "Radius must be 1, 3, 5, or 10 miles." }, { status: 400 });
   }
   const radiusMeters = radiusMiles * 1609.344;
-  const overpass = await searchOverpass(lat, lng, radiusMeters);
+  const coarse = coarsenPoint(lat, lng);
+  const overpass = await searchOverpass(coarse.lat, coarse.lng, radiusMeters);
   if (overpass.length > 0) {
     return Response.json({ stations: sortStations(overpass, lat, lng), source: "overpass" });
   }
-  const nominatim = await searchNominatim(lat, lng, radiusMiles);
+  const nominatim = await searchNominatim(coarse.lat, coarse.lng, radiusMiles);
   return Response.json({
     stations: sortStations(nominatim, lat, lng),
     source: nominatim.length ? "nominatim" : "none",
