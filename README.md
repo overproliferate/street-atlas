@@ -117,7 +117,7 @@ set OWNTRACKS_PINGS_PATH=C:\Users\jtluj\owntracks-receiver\pings.jsonl
 python scripts\jtl-laptop-bridge.py
 ```
 
-The same script works when Street Atlas is self-hosted on `JTL-Laptop` behind `tailscale serve` (`STREET_ATLAS_URL=http://127.0.0.1:3000`) or hosted on Grok Build (`STREET_ATLAS_URL=https://street-atlas.apps.grok.bot`). Use `--once` to replay the current file, or `--file=PATH` to override the jsonl path.
+The same script works when Street Atlas is self-hosted on `JTL-Laptop` behind `tailscale serve` (`STREET_ATLAS_URL=http://127.0.0.1:3000`) or hosted on Grok Build (`STREET_ATLAS_URL=https://street-atlas.apps.grok.bot`). The bridge resumes from a local cursor, retries failed forwards, and only POSTs when new pings arrive. `http://` is allowed only for localhost and Tailscale hosts. Use `--once` to forward unsent lines, `--replay` to resend the file, or `--file=PATH` to override the jsonl path.
 
 If Street Atlas is a Grok Build **Private** app, the platform sign-in gate may block non-browser webhook POSTs before they reach `/api/owntracks/ingest`. In that case the cleanest path is to self-host Street Atlas on `JTL-Laptop` and keep ingest on Tailscale, or ask the host to allow this write-only path through the gate. The bridge itself only needs `STREET_ATLAS_URL` plus the header token.
 

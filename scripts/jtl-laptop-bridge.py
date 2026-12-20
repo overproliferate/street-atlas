@@ -8,13 +8,15 @@ Uses only the Python standard library. Configure with environment variables:
   STREET_ATLAS_DEVICE_TOKEN   Pairing token issued after allowlist approval
   OWNTRACKS_PINGS_PATH        Optional path to pings.jsonl
   STREET_ATLAS_DEVICE_ID      Optional fallback device id
+  STREET_ATLAS_BRIDGE_STATE   Optional cursor/retry state path
 
 The token is sent only in the X-Device-Token header. It is never placed in
-the query string.
+the query string. HTTP is allowed only for localhost and Tailscale hosts.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import sys
@@ -22,6 +24,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlparse
 
 
 DEFAULT_PINGS = Path(
@@ -35,17 +38,42 @@ DEFAULT_PINGS = Path(
 INGEST_PATH = "/api/owntracks/ingest"
 POLL_SECONDS = 2.0
 MAX_BATCH = 20
+TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
 
 
 def env(name: str) -> str:
     return os.environ.get(name, "").strip()
 
 
-def atlas_url() -> str:
+def atlas_base_url() -> str:
     base = env("STREET_ATLAS_URL").rstrip("/")
     if not base:
         raise SystemExit("Set STREET_ATLAS_URL to the Street Atlas base URL.")
-    return base + INGEST_PATH
+    if not url_allowed(base):
+        raise SystemExit(
+            "STREET_ATLAS_URL must be https://, or http:// only for localhost, "
+            "127.0.0.1, ::1, or a Tailscale 100.64.0.0/10 / .ts.net host."
+        )
+    return base
+
+
+def atlas_url() -> str:
+    return atlas_base_url() + INGEST_PATH
+
+
+def url_allowed(base: str) -> bool:
+    parsed = urlparse(base)
+    host = (parsed.hostname or "").strip().lower()
+    if parsed.scheme == "https" and host:
+        return True
+    if parsed.scheme != "http" or not host:
+        return False
+    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".ts.net"):
+        return True
+    try:
+        return ipaddress.ip_address(host) in TAILSCALE_NET
+    except ValueError:
+        return False
 
 
 def device_token() -> str:
@@ -53,6 +81,32 @@ def device_token() -> str:
     if not token:
         raise SystemExit("Set STREET_ATLAS_DEVICE_TOKEN to the approved pairing token.")
     return token
+
+
+def state_path(pings: Path) -> Path:
+    configured = env("STREET_ATLAS_BRIDGE_STATE")
+    if configured:
+        return Path(configured)
+    return pings.with_name(pings.name + ".bridge-state.json")
+
+
+def load_state(path: Path) -> dict:
+    if not path.exists():
+        return {"offset": 0, "retry": []}
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"offset": 0, "retry": []}
+    offset = parsed.get("offset", 0)
+    retry = parsed.get("retry", [])
+    return {
+        "offset": int(offset) if isinstance(offset, int) or str(offset).isdigit() else 0,
+        "retry": retry if isinstance(retry, list) else [],
+    }
+
+
+def save_state(path: Path, offset: int, retry: list) -> None:
+    path.write_text(json.dumps({"offset": offset, "retry": retry}), encoding="utf-8")
 
 
 def normalize_payload(raw: object) -> list[dict]:
@@ -103,6 +157,9 @@ def post_payload(payload: object) -> tuple[int, str]:
 def read_new_lines(path: Path, offset: int) -> tuple[list[str], int]:
     if not path.exists():
         return [], offset
+    size = path.stat().st_size
+    if offset > size:
+        offset = 0
     with path.open("r", encoding="utf-8") as handle:
         handle.seek(offset)
         lines = handle.readlines()
@@ -119,7 +176,17 @@ def parse_line(line: str) -> object | None:
         return None
 
 
-def forward_payloads(payloads: list[dict]) -> None:
+def payloads_from_lines(lines: list[str]) -> list[dict]:
+    payloads: list[dict] = []
+    for line in lines:
+        parsed = parse_line(line)
+        if parsed is not None:
+            payloads.extend(normalize_payload(parsed))
+    return payloads
+
+
+def forward_payloads(payloads: list[dict]) -> list[dict]:
+    failed: list[dict] = []
     for index in range(0, len(payloads), MAX_BATCH):
         batch = payloads[index : index + MAX_BATCH]
         status, body = post_payload(batch if len(batch) > 1 else batch[0])
@@ -128,51 +195,57 @@ def forward_payloads(payloads: list[dict]) -> None:
             continue
         if status == 403:
             print("device is pending, unknown, or revoked; approve it in Street Atlas", flush=True)
+            failed.extend(batch)
             continue
         if status == 401:
             print("pairing token was rejected", flush=True)
+            failed.extend(batch)
             continue
         print(f"ingest failed ({status}): {body[:200]}", flush=True)
+        failed.extend(batch)
+    return failed
+
+
+def drain(path: Path, replay_all: bool = False) -> None:
+    cursor = state_path(path)
+    state = load_state(cursor)
+    offset = 0 if replay_all else state["offset"]
+    retry = [] if replay_all else [row for row in state["retry"] if isinstance(row, dict)]
+    lines, next_offset = read_new_lines(path, offset)
+    payloads = retry + payloads_from_lines(lines)
+    if not payloads:
+        save_state(cursor, next_offset, [])
+        return
+    failed = forward_payloads(payloads)
+    save_state(cursor, next_offset, failed)
 
 
 def follow(path: Path) -> None:
     print(f"watching {path}", flush=True)
     print(f"forwarding to {atlas_url()}", flush=True)
-    offset = path.stat().st_size if path.exists() else 0
     while True:
-        lines, offset = read_new_lines(path, offset)
-        payloads: list[dict] = []
-        for line in lines:
-            parsed = parse_line(line)
-            if parsed is not None:
-                payloads.extend(normalize_payload(parsed))
-        if payloads:
-            forward_payloads(payloads)
+        drain(path)
         time.sleep(POLL_SECONDS)
 
 
-def replay(path: Path) -> None:
+def once(path: Path, replay_all: bool) -> None:
     if not path.exists():
         raise SystemExit(f"pings file not found: {path}")
-    payloads: list[dict] = []
-    with path.open("r", encoding="utf-8") as handle:
-        for line in handle:
-            parsed = parse_line(line)
-            if parsed is not None:
-                payloads.extend(normalize_payload(parsed))
-    forward_payloads(payloads)
+    drain(path, replay_all=replay_all)
 
 
 def main(argv: list[str]) -> None:
     path = DEFAULT_PINGS
     mode = "follow"
+    replay_all = "--replay" in argv
     if "--once" in argv:
         mode = "once"
     for arg in argv:
         if arg.startswith("--file="):
             path = Path(arg.split("=", 1)[1])
+    atlas_base_url()
     if mode == "once":
-        replay(path)
+        once(path, replay_all)
         return
     follow(path)
 

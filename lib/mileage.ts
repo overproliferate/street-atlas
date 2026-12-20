@@ -2,6 +2,9 @@ import { haversineMeters } from "./geo";
 
 export const GPS_ACCURACY_LIMIT_M = 50;
 export const GPS_JITTER_LIMIT_M = 30;
+export const GPS_MAX_JUMP_M = 5000;
+export const GPS_MAX_SPEED_MPH = 90;
+export const GPS_MAX_FUTURE_MS = 5 * 60 * 1000;
 export const METERS_PER_MILE = 1609.344;
 
 export type GpsPoint = {
@@ -14,12 +17,28 @@ export type GpsPoint = {
 export type MileageDecision = {
   accepted: boolean;
   miles: number;
-  reason: "ok" | "poor-accuracy" | "jitter" | "first-fix" | "invalid";
+  reason:
+    | "ok"
+    | "poor-accuracy"
+    | "jitter"
+    | "first-fix"
+    | "invalid"
+    | "replay"
+    | "future"
+    | "jump"
+    | "speed";
 };
 
-export function decideMileage(previous: GpsPoint | null, next: GpsPoint): MileageDecision {
+export function decideMileage(previous: GpsPoint | null, next: GpsPoint, now = Date.now()): MileageDecision {
   if (!Number.isFinite(next.lat) || !Number.isFinite(next.lng)) {
     return { accepted: false, miles: 0, reason: "invalid" };
+  }
+  const nextMs = Date.parse(next.timestamp);
+  if (!Number.isFinite(nextMs)) {
+    return { accepted: false, miles: 0, reason: "invalid" };
+  }
+  if (nextMs > now + GPS_MAX_FUTURE_MS) {
+    return { accepted: false, miles: 0, reason: "future" };
   }
   if (next.accuracy != null && next.accuracy > GPS_ACCURACY_LIMIT_M) {
     return { accepted: false, miles: 0, reason: "poor-accuracy" };
@@ -27,9 +46,21 @@ export function decideMileage(previous: GpsPoint | null, next: GpsPoint): Mileag
   if (!previous) {
     return { accepted: true, miles: 0, reason: "first-fix" };
   }
+  const previousMs = Date.parse(previous.timestamp);
+  if (Number.isFinite(previousMs) && nextMs <= previousMs) {
+    return { accepted: false, miles: 0, reason: "replay" };
+  }
   const meters = haversineMeters(previous, next);
   if (meters < GPS_JITTER_LIMIT_M) {
     return { accepted: false, miles: 0, reason: "jitter" };
+  }
+  if (meters > GPS_MAX_JUMP_M) {
+    return { accepted: false, miles: 0, reason: "jump" };
+  }
+  const elapsedHours = Number.isFinite(previousMs) ? (nextMs - previousMs) / 3_600_000 : 0;
+  const mph = elapsedHours > 0 ? meters / METERS_PER_MILE / elapsedHours : Number.POSITIVE_INFINITY;
+  if (mph > GPS_MAX_SPEED_MPH) {
+    return { accepted: false, miles: 0, reason: "speed" };
   }
   return { accepted: true, miles: meters / METERS_PER_MILE, reason: "ok" };
 }

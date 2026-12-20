@@ -122,6 +122,10 @@ export function isUnusedFuelBaseline(profile: Pick<FuelProfile, "odometerMiles" 
   return profile.odometerMiles === 0 && profile.gallonsOverride == null && profile.tankPercent === 100;
 }
 
+export function chooseRefreshFuelProfile(server: FuelProfile): FuelProfile {
+  return sanitizeFuelProfile(server);
+}
+
 export function upgradeUnusedFuelBaseline(profile: FuelProfile): FuelProfile {
   if (!isUnusedFuelBaseline(profile)) return profile;
   return {

@@ -11,8 +11,20 @@ import {
   formatGasGlance,
   premiumPricesInArea,
   upgradeUnusedFuelBaseline,
+  chooseRefreshFuelProfile,
 } from "../lib/fuel";
 import { applyTankDeduction, decideMileage, gallonsForMiles } from "../lib/mileage";
+import { normalizeTimestamp, timestampTooFarInFuture } from "../lib/devices";
+import {
+  INGEST_PREAUTH_LIMIT,
+  RATE_LIMIT_MAX_BUCKETS,
+  allowRequest,
+  ingestPeerKey,
+  rateLimitBucketCount,
+  resetRateLimits,
+} from "../lib/rate-limit";
+import { MAX_PENDING_DEVICES } from "../lib/allowlist-store";
+import { spawnSync } from "node:child_process";
 import { parseOwnTracksPayload } from "../lib/owntracks";
 import { paceBulkBuy, suggestedBulkMeat } from "../lib/ebt";
 import { applyHebYogurtSeed, isGreekYogurt } from "../lib/heb-seed";
@@ -220,6 +232,21 @@ test("H-E-B Greek yogurt is seeded as already gotten", () => {
   assert.equal(yogurt?.status, "got");
 });
 
+test("H-E-B yogurt is not re-marked gotten after the first seed", () => {
+  const seeded = applyHebYogurtSeed(DEMO_PINS);
+  const heb = seeded.find((pin) => /h-?e-?b/i.test(pin.title));
+  assert.ok(heb);
+  const needed = {
+    ...heb!,
+    shoppingItems: (heb?.shoppingItems ?? []).map((item) =>
+      isGreekYogurt(item.name) ? { ...item, status: "needed" as const } : item,
+    ),
+  };
+  const reloaded = applyHebYogurtSeed([needed], false, false);
+  const yogurt = reloaded[0]?.shoppingItems?.find((item) => isGreekYogurt(item.name));
+  assert.equal(yogurt?.status, "needed");
+});
+
 test("Sam's Club bulk meat pacing splits buys against the EBT balance", () => {
   const pace = paceBulkBuy({
     shopName: "Sam's Club",
@@ -263,6 +290,85 @@ test("spoken navigation advances when GPS reaches the next maneuver", () => {
     { instruction: "Turn left", name: "", distance: 80, duration: 20, lat: 27.8002, lng: -97.4 },
   ];
   assert.equal(nextSpokenStepIndex(steps, { lat: 27.8002, lng: -97.4 }, 0, "driving"), 1);
+});
+
+test("pre-auth ingest rate limit keys on peer IP and ignores caller auth headers", () => {
+  const request = new Request("https://street-atlas.example/api/owntracks/ingest", {
+    headers: {
+      Authorization: "Bearer spoofed-key",
+      "X-API-Key": "another-spoof",
+      "X-Forwarded-For": "203.0.113.9",
+    },
+  });
+  assert.equal(ingestPeerKey(request), "ingest-ip:direct");
+  assert.equal(INGEST_PREAUTH_LIMIT, 600);
+  assert.equal(MAX_PENDING_DEVICES, 50);
+});
+
+test("rate-limit buckets evict expired entries and stay capped", () => {
+  resetRateLimits();
+  assert.equal(allowRequest("keep", 2, 10_000), true);
+  for (let index = 0; index < RATE_LIMIT_MAX_BUCKETS + 25; index += 1) {
+    allowRequest(`bucket-${index}`, 2, 10_000);
+  }
+  assert.ok(rateLimitBucketCount() <= RATE_LIMIT_MAX_BUCKETS);
+  resetRateLimits();
+});
+
+test("GPS mileage rejects replayed, future, and impossible jumps", () => {
+  const now = Date.parse("2026-12-20T12:00:00.000Z");
+  const previous = { lat: 27.8, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T11:59:00.000Z" };
+  const replay = decideMileage(previous, { ...previous, timestamp: "2026-12-20T11:59:00.000Z" }, now);
+  assert.equal(replay.reason, "replay");
+  const future = decideMileage(
+    previous,
+    { lat: 27.801, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T12:06:00.000Z" },
+    now,
+  );
+  assert.equal(future.reason, "future");
+  const jump = decideMileage(
+    previous,
+    { lat: 27.86, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T12:10:00.000Z" },
+    Date.parse("2026-12-20T12:10:00.000Z"),
+  );
+  assert.equal(jump.reason, "jump");
+  const speed = decideMileage(
+    previous,
+    { lat: 27.83, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T11:59:20.000Z" },
+    now,
+  );
+  assert.equal(speed.reason, "speed");
+  assert.equal(timestampTooFarInFuture("2026-12-20T12:06:00.000Z", now), true);
+  assert.equal(normalizeTimestamp("2026-12-20T12:00:00.000Z"), "2026-12-20T12:00:00.000Z");
+});
+
+test("refreshFuel keeps the server GPS profile instead of stale local state", () => {
+  const server = { ...DEFAULT_FUEL_PROFILE, odometerMiles: 176210, gallonsOverride: 13.2, updatedAt: "2026-12-20T12:00:00.000Z" };
+  const local = { ...DEFAULT_FUEL_PROFILE, odometerMiles: 176197, gallonsOverride: 14.5, updatedAt: "2026-12-20T13:00:00.000Z" };
+  const chosen = chooseRefreshFuelProfile(server);
+  assert.notEqual(local.odometerMiles, chosen.odometerMiles);
+  assert.equal(chosen.odometerMiles, 176210);
+  assert.equal(chosen.gallonsOverride, 13.2);
+});
+
+test("bridge URL rules allow local and Tailscale HTTP and require HTTPS elsewhere", () => {
+  const script = `
+import importlib.util
+spec = importlib.util.spec_from_file_location("bridge", "scripts/jtl-laptop-bridge.py")
+bridge = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bridge)
+assert bridge.url_allowed("http://127.0.0.1:3000")
+assert bridge.url_allowed("http://localhost:3000")
+assert bridge.url_allowed("http://100.104.158.30:3000")
+assert bridge.url_allowed("http://jtl-laptop.ts.net")
+assert bridge.url_allowed("https://street-atlas.apps.grok.bot")
+assert not bridge.url_allowed("http://street-atlas.apps.grok.bot")
+assert not bridge.url_allowed("http://example.com")
+print("ok")
+`;
+  const result = spawnSync("python3", ["-c", script], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /ok/);
 });
 
 test("OwnTracks ingest parser accepts a location object or batch and ignores other types", () => {

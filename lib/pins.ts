@@ -89,10 +89,12 @@ export function loadPins(): Pin[] {
       return [];
     }
     const parsed = JSON.parse(raw) as unknown;
-    const addMissingHeb = window.localStorage.getItem(HEB_SEEDED_KEY) !== "1";
-    const pins = applyHebYogurtSeed(sanitizePins(parsed), addMissingHeb);
-    window.localStorage.setItem(PINS_STORAGE_KEY, JSON.stringify(pins));
-    window.localStorage.setItem(HEB_SEEDED_KEY, "1");
+    const firstSeed = window.localStorage.getItem(HEB_SEEDED_KEY) !== "1";
+    const pins = firstSeed ? applyHebYogurtSeed(sanitizePins(parsed), true, true) : sanitizePins(parsed);
+    if (firstSeed) {
+      window.localStorage.setItem(PINS_STORAGE_KEY, JSON.stringify(pins));
+      window.localStorage.setItem(HEB_SEEDED_KEY, "1");
+    }
     return pins;
   } catch {
     return [];

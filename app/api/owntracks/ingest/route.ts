@@ -14,7 +14,13 @@ import {
   ingestHeaders,
   parseOwnTracksPayload,
 } from "@/lib/owntracks";
-import { allowRequest, clientKey, hashSecret } from "@/lib/rate-limit";
+import {
+  INGEST_PREAUTH_LIMIT,
+  INGEST_PREAUTH_WINDOW_MS,
+  allowRequest,
+  hashSecret,
+  ingestPeerKey,
+} from "@/lib/rate-limit";
 
 export async function GET() {
   return new Response(null, {
@@ -24,8 +30,7 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const ipBucket = clientKey(request);
-  if (!allowRequest(`ingest-ip:${ipBucket}`, 60, 10 * 60 * 1000)) {
+  if (!allowRequest(ingestPeerKey(request), INGEST_PREAUTH_LIMIT, INGEST_PREAUTH_WINDOW_MS)) {
     return ingestEmpty(429);
   }
 
@@ -69,7 +74,8 @@ export async function POST(request: Request) {
 
     const listed = await getAllowlistDevice(deviceId);
     if (!listed || listed.status === "pending") {
-      await recordPendingDevice(deviceId, named.name, "pending");
+      const pending = await recordPendingDevice(deviceId, named.name, "pending");
+      if (!pending) return ingestEmpty(403);
       return ingestEmpty(403);
     }
     if (listed.status === "revoked") {

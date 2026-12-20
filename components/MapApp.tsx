@@ -68,6 +68,7 @@ import {
   rangeRingCoordinates,
   saveFuelPrices,
   saveFuelProfile,
+  chooseRefreshFuelProfile,
   sanitizeFuelProfile,
   type FuelAreaAverage,
   type FuelGrade,
@@ -89,7 +90,6 @@ import {
   stopSpeaking,
 } from "@/lib/navigation";
 import { isFuelStop, isSamsClub, loadEbtState, saveEbtState, suggestedBulkMeat } from "@/lib/ebt";
-import { markGreekYogurtGotten } from "@/lib/heb-seed";
 import { loadLocalItems, mergeItems, saveLocalItems, upsertLocalItem } from "@/lib/local-items";
 import {
   MAX_IMPORT_BYTES,
@@ -194,9 +194,7 @@ export default function MapApp() {
   const [localItems, setLocalItems] = useState<AtlasItem[]>(() => loadLocalItems());
   const [serverItems, setServerItems] = useState<AtlasItem[]>([]);
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>(() => loadCalendarEvents());
-  const [checkedShops, setCheckedShops] = useState<CheckedShop[]>(() =>
-    loadCheckedShops().map((shop) => ({ ...shop, shoppingItems: markGreekYogurtGotten(shop.shoppingItems) })),
-  );
+  const [checkedShops, setCheckedShops] = useState<CheckedShop[]>(() => loadCheckedShops());
   const [shopResults, setShopResults] = useState<ShopResult[]>([]);
   const [devices, setDevices] = useState<TrackedDevice[]>([]);
   const [allowlist, setAllowlist] = useState<AllowlistDevice[]>([]);
@@ -587,13 +585,7 @@ export default function MapApp() {
         if (profileResponse.ok) {
           const body = (await profileResponse.json()) as { profile?: FuelProfile };
           if (!cancelled && body.profile) {
-            const serverProfile = sanitizeFuelProfile(body.profile);
-            const localProfile = loadFuelProfile();
-            const profile =
-              localProfile.updatedAt > serverProfile.updatedAt ? localProfile : serverProfile;
-            if (localProfile.updatedAt > serverProfile.updatedAt) {
-              void persistFuelProfile(profile);
-            }
+            const profile = chooseRefreshFuelProfile(body.profile);
             setFuelProfile(profile);
             setFuelGrade(profile.fuelGrade);
             saveFuelProfile(profile);
@@ -618,7 +610,7 @@ export default function MapApp() {
           const body = (await mileageResponse.json()) as { mileage?: MileageSnapshot; profile?: FuelProfile };
           if (!cancelled && body.mileage) setMileage(body.mileage);
           if (!cancelled && body.profile) {
-            const profile = sanitizeFuelProfile(body.profile);
+            const profile = chooseRefreshFuelProfile(body.profile);
             setFuelProfile(profile);
           }
         }

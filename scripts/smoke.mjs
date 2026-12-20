@@ -120,10 +120,10 @@ await check("approved ingest with header token is 200 and write-only", async () 
       {
         _type: "location",
         tid: "justin-s26fe",
-        lat: 27.82,
+        lat: 27.81,
         lon: -97.4,
         acc: 8,
-        tst: Math.floor(Date.now() / 1000) + 30,
+        tst: Math.floor(Date.now() / 1000) + 60,
       },
     ]),
   });

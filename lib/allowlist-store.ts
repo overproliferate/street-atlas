@@ -48,7 +48,16 @@ export async function getAllowlistDevice(deviceId: string): Promise<(AllowlistDe
   return { ...rowToDevice(row), tokenHash: row.token_hash };
 }
 
-export async function recordPendingDevice(deviceId: string, name: string, result: string): Promise<AllowlistDevice> {
+export const MAX_PENDING_DEVICES = 50;
+
+export async function countPendingDevices(): Promise<number> {
+  const rows = await sql<{ count: string | number }>(
+    `select count(*)::int as count from device_allowlist where status = 'pending'`,
+  );
+  return Number(rows[0]?.count ?? 0);
+}
+
+export async function recordPendingDevice(deviceId: string, name: string, result: string): Promise<AllowlistDevice | null> {
   const id = sanitizeDeviceId(deviceId);
   const existing = await getAllowlistDevice(id);
   if (existing) {
@@ -59,6 +68,9 @@ export async function recordPendingDevice(deviceId: string, name: string, result
       [id, result.slice(0, 80), name.slice(0, 80) || id],
     );
     return (await getAllowlistDevice(id)) ?? existing;
+  }
+  if ((await countPendingDevices()) >= MAX_PENDING_DEVICES) {
+    return null;
   }
   await sql(
     `insert into device_allowlist (device_id, name, status, last_seen, last_result)

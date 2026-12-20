@@ -41,13 +41,13 @@ export function hebSeedPin(): Pin {
   };
 }
 
-export function applyHebYogurtSeed(pins: Pin[], addMissingHeb = true): Pin[] {
+export function applyHebYogurtSeed(pins: Pin[], addMissingHeb = true, markGotten = true): Pin[] {
   const next = pins.map((pin) => {
-    const shoppingItems = markGreekYogurtGotten(pin.shoppingItems);
+    const shoppingItems = markGotten ? markGreekYogurtGotten(pin.shoppingItems) : [...(pin.shoppingItems ?? [])];
     const heb = /h-?e-?b/i.test(`${pin.title} ${pin.address} ${pin.tags.join(" ")}`);
     const hasYogurt = shoppingItems.some((item) => isGreekYogurt(item.name));
     const seededItems =
-      heb && !hasYogurt
+      markGotten && heb && !hasYogurt
         ? [...shoppingItems, ...markGreekYogurtGotten(hebSeedPin().shoppingItems)]
         : shoppingItems;
     return { ...pin, shoppingItems: seededItems };

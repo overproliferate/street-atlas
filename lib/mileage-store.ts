@@ -1,4 +1,4 @@
-import { sql } from "./db";
+import { sql, withTransaction } from "./db";
 import type { DevicePing } from "./devices";
 import { computeFuelState } from "./fuel";
 import { getFuelProfile, saveFuelProfileRow } from "./fuel-store";
@@ -49,7 +49,22 @@ export async function resetTripMiles(): Promise<MileageSnapshot> {
   return getMileageSnapshot();
 }
 
+let mileageQueue: Promise<unknown> = Promise.resolve();
+
+function serializeMileage<T>(work: () => Promise<T>): Promise<T> {
+  const run = mileageQueue.then(work, work);
+  mileageQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 export async function applyGpsPing(ping: DevicePing): Promise<MileageSnapshot> {
+  return serializeMileage(() => applyGpsPingLocked(ping));
+}
+
+async function applyGpsPingLocked(ping: DevicePing): Promise<MileageSnapshot> {
   const profile = await getFuelProfile();
   if (ping.deviceId !== profile.primaryDeviceId) {
     return getMileageSnapshot();
@@ -86,32 +101,34 @@ export async function applyGpsPing(ping: DevicePing): Promise<MileageSnapshot> {
   });
 
   const tripMiles = Number(state?.trip_miles ?? 0) + decision.miles;
-  await sql(
-    `insert into gps_mileage_state (id, device_id, last_lat, last_lng, last_accuracy, last_seen, trip_miles, updated_at)
-     values ('default',$1,$2,$3,$4,$5,$6, now())
-     on conflict (id) do update set
-       device_id = excluded.device_id,
-       last_lat = excluded.last_lat,
-       last_lng = excluded.last_lng,
-       last_accuracy = excluded.last_accuracy,
-       last_seen = excluded.last_seen,
-       trip_miles = excluded.trip_miles,
-       updated_at = now()`,
-    [ping.deviceId, ping.lat, ping.lng, ping.accuracy, ping.timestamp, tripMiles],
-  );
-
-  if (decision.miles > 0) {
-    const day = localDayKey(new Date(ping.timestamp));
-    await sql(
-      `insert into gps_mileage_days (day, miles, gallons, updated_at)
-       values ($1,$2,$3, now())
-       on conflict (day) do update set
-         miles = gps_mileage_days.miles + excluded.miles,
-         gallons = gps_mileage_days.gallons + excluded.gallons,
+  await withTransaction(async (query) => {
+    await query(
+      `insert into gps_mileage_state (id, device_id, last_lat, last_lng, last_accuracy, last_seen, trip_miles, updated_at)
+       values ('default',$1,$2,$3,$4,$5,$6, now())
+       on conflict (id) do update set
+         device_id = excluded.device_id,
+         last_lat = excluded.last_lat,
+         last_lng = excluded.last_lng,
+         last_accuracy = excluded.last_accuracy,
+         last_seen = excluded.last_seen,
+         trip_miles = excluded.trip_miles,
          updated_at = now()`,
-      [day, decision.miles, gallonsUsed],
+      [ping.deviceId, ping.lat, ping.lng, ping.accuracy, ping.timestamp, tripMiles],
     );
-  }
+
+    if (decision.miles > 0) {
+      const day = localDayKey(new Date(ping.timestamp));
+      await query(
+        `insert into gps_mileage_days (day, miles, gallons, updated_at)
+         values ($1,$2,$3, now())
+         on conflict (day) do update set
+           miles = gps_mileage_days.miles + excluded.miles,
+           gallons = gps_mileage_days.gallons + excluded.gallons,
+           updated_at = now()`,
+        [day, decision.miles, gallonsUsed],
+      );
+    }
+  });
 
   return {
     primaryDeviceId: nextProfile.primaryDeviceId,

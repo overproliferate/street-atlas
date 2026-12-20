@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import { readRequestKey } from "./api-auth";
 
-const buckets = new Map<string, number[]>();
+type Bucket = { stamps: number[]; windowMs: number; touchedAt: number };
+
+const buckets = new Map<string, Bucket>();
+export const RATE_LIMIT_MAX_BUCKETS = 4096;
+export const INGEST_PREAUTH_LIMIT = 600;
+export const INGEST_PREAUTH_WINDOW_MS = 10 * 60 * 1000;
 
 export function hashSecret(value: string): string {
   return createHash("sha256").update(value).digest("hex");
@@ -33,6 +38,10 @@ export function peerIp(request: Request): string {
   return "direct";
 }
 
+export function ingestPeerKey(request: Request): string {
+  return `ingest-ip:${peerIp(request)}`;
+}
+
 export function clientKey(request: Request, extras?: { deviceToken?: string }): string {
   const deviceToken = extras?.deviceToken?.trim() ?? "";
   if (deviceToken) return `device:${hashSecret(deviceToken).slice(0, 32)}`;
@@ -41,16 +50,36 @@ export function clientKey(request: Request, extras?: { deviceToken?: string }): 
   return `ip:${peerIp(request)}`;
 }
 
+function pruneBuckets(now: number): void {
+  for (const [key, bucket] of buckets) {
+    const recent = bucket.stamps.filter((stamp) => now - stamp < bucket.windowMs);
+    if (recent.length === 0) buckets.delete(key);
+    else buckets.set(key, { ...bucket, stamps: recent });
+  }
+  if (buckets.size <= RATE_LIMIT_MAX_BUCKETS) return;
+  const oldest = [...buckets.entries()].sort((left, right) => left[1].touchedAt - right[1].touchedAt);
+  for (const [key] of oldest.slice(0, buckets.size - RATE_LIMIT_MAX_BUCKETS)) {
+    buckets.delete(key);
+  }
+}
+
 export function allowRequest(key: string, limit: number, windowMs: number): boolean {
   const now = Date.now();
-  const recent = (buckets.get(key) ?? []).filter((stamp) => now - stamp < windowMs);
+  pruneBuckets(now);
+  const current = buckets.get(key);
+  const recent = (current?.stamps ?? []).filter((stamp) => now - stamp < windowMs);
   if (recent.length >= limit) {
-    buckets.set(key, recent);
+    buckets.set(key, { stamps: recent, windowMs, touchedAt: now });
     return false;
   }
   recent.push(now);
-  buckets.set(key, recent);
+  buckets.set(key, { stamps: recent, windowMs, touchedAt: now });
+  pruneBuckets(now);
   return true;
+}
+
+export function rateLimitBucketCount(): number {
+  return buckets.size;
 }
 
 export function resetRateLimits(): void {

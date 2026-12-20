@@ -109,7 +109,7 @@ function optionalNumber(value: unknown, min: number, max: number): number | null
   return Math.min(max, Math.max(min, number));
 }
 
-function normalizeTimestamp(value: unknown): string {
+export function normalizeTimestamp(value: unknown): string {
   if (value == null || value === "") return new Date().toISOString();
   if (typeof value === "number" || /^\d+$/.test(String(value))) {
     const raw = Number(value);
@@ -120,6 +120,11 @@ function normalizeTimestamp(value: unknown): string {
   const date = new Date(String(value));
   if (!Number.isNaN(date.getTime())) return date.toISOString();
   return new Date().toISOString();
+}
+
+export function timestampTooFarInFuture(timestamp: string, now = Date.now(), maxFutureMs = 5 * 60 * 1000): boolean {
+  const ms = Date.parse(timestamp);
+  return Number.isFinite(ms) && ms > now + maxFutureMs;
 }
 
 export function appendTrail(trail: TrailPoint[], ping: DevicePing): TrailPoint[] {
