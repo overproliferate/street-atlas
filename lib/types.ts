@@ -19,6 +19,10 @@ export type Pin = {
   lng: number;
   address: string;
   notes: string;
+  status?: "todo" | "passed" | "failed" | "done" | "unchecked";
+  shoppingItems?: import("./shopping").ShoppingItem[];
+  scope?: import("./scope").Scope;
+  businessTag?: string;
   demo?: boolean;
   createdAt: string;
   updatedAt: string;

@@ -1,3 +1,5 @@
+import { normalizeBusinessTag, normalizeScope } from "./scope";
+import { sanitizeShoppingItems } from "./shopping";
 import { PIN_CATEGORIES, type Pin, type PinCategory } from "./types";
 
 export const PINS_STORAGE_KEY = "street-atlas.pins.v1";
@@ -15,6 +17,10 @@ export const DEMO_PINS: Pin[] = [
     lng: -97.388711,
     address: "2914 N Shoreline Blvd, Corpus Christi, TX 78402",
     notes: "Public landmark on the bay. Demo pin for street-level fly-to.",
+    status: "todo",
+    shoppingItems: [],
+    scope: "personal",
+    businessTag: "",
     demo: true,
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
@@ -28,6 +34,10 @@ export const DEMO_PINS: Pin[] = [
     lng: -97.39262,
     address: "2710 N Shoreline Blvd, Corpus Christi, TX 78402",
     notes: "Public waterfront landmark across from the Lexington.",
+    status: "todo",
+    shoppingItems: [],
+    scope: "personal",
+    businessTag: "",
     demo: true,
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
@@ -41,6 +51,10 @@ export const DEMO_PINS: Pin[] = [
     lng: -97.391007,
     address: "N Shoreline Blvd, Corpus Christi, TX",
     notes: "Public Selena memorial overlook on the bayfront.",
+    status: "todo",
+    shoppingItems: [],
+    scope: "personal",
+    businessTag: "",
     demo: true,
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
@@ -122,6 +136,13 @@ export function sanitizePin(value: unknown): Pin | null {
     lng,
     address: String(row.address ?? "").slice(0, 240),
     notes: String(row.notes ?? "").slice(0, 2000),
+    status:
+      row.status === "passed" || row.status === "failed" || row.status === "done" || row.status === "unchecked"
+        ? row.status
+        : "todo",
+    shoppingItems: sanitizeShoppingItems(row.shoppingItems),
+    scope: normalizeScope(row.scope),
+    businessTag: normalizeBusinessTag(row.businessTag),
     demo: Boolean(row.demo),
     createdAt: String(row.createdAt ?? now),
     updatedAt: String(row.updatedAt ?? now),
@@ -129,7 +150,7 @@ export function sanitizePin(value: unknown): Pin | null {
 }
 
 export function pinsToCsv(pins: Pin[]): string {
-  const header = ["title", "category", "tags", "latitude", "longitude", "address", "notes"];
+  const header = ["title", "category", "tags", "latitude", "longitude", "address", "notes", "scope", "businessTag"];
   const lines = [header.join(",")];
   for (const pin of pins) {
     lines.push(
@@ -141,6 +162,8 @@ export function pinsToCsv(pins: Pin[]): string {
         String(pin.lng),
         pin.address,
         pin.notes,
+        pin.scope ?? "personal",
+        pin.businessTag ?? "",
       ]
         .map(csvEscape)
         .join(","),
@@ -171,6 +194,8 @@ export function parsePinsCsv(text: string): Pin[] {
   const lngIdx = index(["longitude", "lng", "lon"], 4);
   const addressIdx = index(["address"], 5);
   const notesIdx = index(["notes", "note"], 6);
+  const scopeIdx = index(["scope"], 7);
+  const businessTagIdx = index(["businesstag", "business_tag", "business"], 8);
 
   const pins: Pin[] = [];
   for (const row of body) {
@@ -182,6 +207,8 @@ export function parsePinsCsv(text: string): Pin[] {
       lng: cell(row, lngIdx),
       address: cell(row, addressIdx),
       notes: cell(row, notesIdx),
+      scope: cell(row, scopeIdx),
+      businessTag: cell(row, businessTagIdx),
     });
     if (pin) pins.push(pin);
   }

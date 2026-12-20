@@ -16,7 +16,7 @@ const plexMono = IBM_Plex_Mono({
 export const metadata: Metadata = {
   title: "Street Atlas",
   description:
-    "Private interactive 3D street-level map for public places, coordinates, and personal pins.",
+    "Interactive 3D street-level map for public places, routes, calendar stops, shops, fuel estimates, and inner-circle requests.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

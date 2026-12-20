@@ -11,10 +11,37 @@ import {
 } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
-  BASEMAPS,
-  buildingPaint,
-  styleForBasemap,
-} from "@/lib/basemaps";
+  AgentPanel,
+  CalendarPanel,
+  CirclePanel,
+  DevicePanel,
+  NearbyPanel,
+  PinsPanel,
+  RoutePanel,
+  ShopsPanel,
+  SidebarTabs,
+  StatusFilters,
+  type NearbyPlace,
+  type RouteResult,
+  type SidebarTab,
+} from "@/components/SidebarPanels";
+import type { PlaceValue } from "@/components/PlaceField";
+import FuelAnalytics from "@/components/FuelAnalytics";
+import FuelPanel from "@/components/FuelPanel";
+import ScopeToggle, { ScopeBadge, ScopeFields } from "@/components/ScopeToggle";
+import ShoppingGrid from "@/components/ShoppingGrid";
+import TripFuel, { TripTotal } from "@/components/TripFuel";
+import { markerClass, markerGlyph } from "@/components/StatusBadge";
+import { BASEMAPS, buildingPaint, styleForBasemap } from "@/lib/basemaps";
+import {
+  loadCalendarEvents,
+  parseIcs,
+  sanitizeCalendarEvents,
+  saveCalendarEvents,
+  type CalendarEvent,
+} from "@/lib/calendar";
+import type { TrackedDevice } from "@/lib/devices";
+import { formatWhen } from "@/lib/format";
 import {
   formatCoord,
   formatDistance,
@@ -22,6 +49,27 @@ import {
   parseCoordinates,
   pathDistanceMeters,
 } from "@/lib/geo";
+import {
+  computeFuelState,
+  currentFuelPrice,
+  loadFuelPrices,
+  loadFuelProfile,
+  rangeRingCoordinates,
+  saveFuelPrices,
+  saveFuelProfile,
+  sanitizeFuelProfile,
+  type FuelAreaAverage,
+  type FuelGrade,
+  type FuelPrice,
+  type FuelProfile,
+  type FuelStation,
+  type TripMode,
+} from "@/lib/fuel";
+import type { AtlasItem, ItemStatus } from "@/lib/items";
+import { locationVisible, type Scope, type ScopeFilter } from "@/lib/scope";
+import { loadTrips, saveTrips, sanitizeTrip, type TripLog } from "@/lib/trips";
+import { shoppingProgress } from "@/lib/shopping";
+import { loadLocalItems, mergeItems, saveLocalItems, upsertLocalItem } from "@/lib/local-items";
 import {
   MAX_IMPORT_BYTES,
   createPinId,
@@ -32,6 +80,14 @@ import {
   sanitizePins,
   savePins,
 } from "@/lib/pins";
+import {
+  loadCheckedShops,
+  saveCheckedShops,
+  shopMatchesNotes,
+  type CheckedShop,
+  type ShopPresetId,
+  type ShopResult,
+} from "@/lib/shops";
 import {
   CATEGORY_COLORS,
   DEFAULT_CENTER,
@@ -54,6 +110,8 @@ type DraftPin = {
   lng: number;
   address: string;
   notes: string;
+  scope: Scope;
+  businessTag: string;
 };
 
 type HudState = {
@@ -64,6 +122,16 @@ type HudState = {
   bearing: number;
 };
 
+type LiveFix = {
+  lat: number;
+  lng: number;
+  accuracy: number;
+  heading: number | null;
+  speed: number | null;
+};
+
+type MapClickMode = "none" | "pin" | "measure" | "route-from" | "route-to" | "circle" | "agent";
+
 const EMPTY_DRAFT: DraftPin = {
   title: "",
   category: "Landmark",
@@ -72,26 +140,47 @@ const EMPTY_DRAFT: DraftPin = {
   lng: DEFAULT_CENTER.lng,
   address: "",
   notes: "",
+  scope: "personal",
+  businessTag: "",
 };
+
+const DEVICE_KEY_STORAGE = "street-atlas.device-key";
 
 export default function MapApp() {
   const mapNodeRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const pinMarkersRef = useRef<Marker[]>([]);
+  const itemMarkersRef = useRef<Marker[]>([]);
+  const calendarMarkersRef = useRef<Marker[]>([]);
+  const shopMarkersRef = useRef<Marker[]>([]);
+  const fuelMarkersRef = useRef<Marker[]>([]);
+  const deviceMarkersRef = useRef<Marker[]>([]);
+  const routeMarkersRef = useRef<Marker[]>([]);
   const searchMarkerRef = useRef<Marker | null>(null);
   const locateMarkerRef = useRef<Marker | null>(null);
+  const liveMarkerRef = useRef<Marker | null>(null);
   const measureMarkersRef = useRef<Marker[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const appliedStyleRef = useRef("street:true");
   const flyToPinRef = useRef<(pin: Pin) => void>(() => undefined);
+  const flyToItemRef = useRef<(item: AtlasItem) => void>(() => undefined);
   const searchFocusedRef = useRef(false);
+  const watchIdRef = useRef<number | null>(null);
 
   const [pins, setPins] = useState<Pin[]>(() => loadPins());
+  const [localItems, setLocalItems] = useState<AtlasItem[]>(() => loadLocalItems());
+  const [serverItems, setServerItems] = useState<AtlasItem[]>([]);
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>(() => loadCalendarEvents());
+  const [checkedShops, setCheckedShops] = useState<CheckedShop[]>(() => loadCheckedShops());
+  const [shopResults, setShopResults] = useState<ShopResult[]>([]);
+  const [devices, setDevices] = useState<TrackedDevice[]>([]);
   const [basemap, setBasemap] = useState<BasemapId>("street");
   const [satelliteLabels, setSatelliteLabels] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 980);
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>("pins");
   const [dropPinMode, setDropPinMode] = useState(false);
   const [measureMode, setMeasureMode] = useState(false);
+  const [mapClickMode, setMapClickMode] = useState<MapClickMode>("none");
   const [measurePoints, setMeasurePoints] = useState<MeasurePoint[]>([]);
   const [query, setQuery] = useState("");
   const [suggestions, setSuggestions] = useState<SearchHit[]>([]);
@@ -100,9 +189,27 @@ export default function MapApp() {
   const [searchError, setSearchError] = useState("");
   const [activeHit, setActiveHit] = useState<SearchHit | null>(null);
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
+  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [selectedCalendarId, setSelectedCalendarId] = useState<string | null>(null);
+  const [selectedShopId, setSelectedShopId] = useState<string | null>(null);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
   const [draft, setDraft] = useState<DraftPin | null>(null);
   const [pinFilter, setPinFilter] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<PinCategory | "All">("All");
+  const [statusFilter, setStatusFilter] = useState<ItemStatus | "all">("all");
+  const [agentFilter, setAgentFilter] = useState("all");
+  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>("all");
+  const [fuelProfile, setFuelProfile] = useState<FuelProfile>(() => loadFuelProfile());
+  const [fuelPrices, setFuelPrices] = useState<FuelPrice[]>(() => loadFuelPrices().prices);
+  const [fuelAverage, setFuelAverage] = useState<FuelAreaAverage | null>(() => loadFuelPrices().areaAverage);
+  const [fuelStations, setFuelStations] = useState<FuelStation[]>([]);
+  const [fuelGrade, setFuelGrade] = useState<FuelGrade>(() => loadFuelProfile().fuelGrade);
+  const [fuelRadius, setFuelRadius] = useState<1 | 3 | 5 | 10>(5);
+  const [fuelRangeRing, setFuelRangeRing] = useState(false);
+  const [fuelLoading, setFuelLoading] = useState(false);
+  const [fuelError, setFuelError] = useState("");
+  const [tripMode, setTripMode] = useState<TripMode>("one-way");
+  const [trips, setTrips] = useState<TripLog[]>(() => loadTrips());
   const [hud, setHud] = useState<HudState>({
     lat: DEFAULT_CENTER.lat,
     lng: DEFAULT_CENTER.lng,
@@ -114,11 +221,58 @@ export default function MapApp() {
   const [mapError, setMapError] = useState("");
   const [status, setStatus] = useState("");
   const [eyeLevel, setEyeLevel] = useState(true);
+  const [routeFrom, setRouteFrom] = useState<PlaceValue | null>(null);
+  const [routeTo, setRouteTo] = useState<PlaceValue | null>(null);
+  const [routeMode, setRouteMode] = useState<"driving" | "walking">("driving");
+  const [routeResult, setRouteResult] = useState<RouteResult | null>(null);
+  const [routeCoords, setRouteCoords] = useState<[number, number][]>([]);
+  const [routeError, setRouteError] = useState("");
+  const [routeLoading, setRouteLoading] = useState(false);
+  const [stepsOpen, setStepsOpen] = useState(false);
+  const [calendarDraft, setCalendarDraft] = useState({
+    title: "",
+    start: "",
+    location: "",
+    notes: "",
+    scope: "personal" as Scope,
+    businessTag: "",
+  });
+  const [shopPreset, setShopPreset] = useState<ShopPresetId | "custom">("groceries");
+  const [shopKeyword, setShopKeyword] = useState("");
+  const [shopNotes, setShopNotes] = useState("");
+  const [shopRadius, setShopRadius] = useState<1 | 3 | 5 | 10>(3);
+  const [shopFilter, setShopFilter] = useState<"all" | "unchecked" | "checked">("all");
+  const [shopLoading, setShopLoading] = useState(false);
+  const [shopError, setShopError] = useState("");
+  const [circleName, setCircleName] = useState("");
+  const [circleNeed, setCircleNeed] = useState("");
+  const [circleDue, setCircleDue] = useState("");
+  const [circleNotes, setCircleNotes] = useState("");
+  const [circleScope, setCircleScope] = useState<Scope>("personal");
+  const [circleBusinessTag, setCircleBusinessTag] = useState("");
+  const [circlePlace, setCirclePlace] = useState<PlaceValue | null>(null);
+  const [circleMessage, setCircleMessage] = useState("");
+  const [agentTitle, setAgentTitle] = useState("");
+  const [agentName, setAgentName] = useState("Jarvis");
+  const [agentReason, setAgentReason] = useState("");
+  const [agentScope, setAgentScope] = useState<Scope>("personal");
+  const [agentBusinessTag, setAgentBusinessTag] = useState("");
+  const [agentPlace, setAgentPlace] = useState<PlaceValue | null>(null);
+  const [apiCopied, setApiCopied] = useState(false);
+  const [liveEnabled, setLiveEnabled] = useState(false);
+  const [liveFix, setLiveFix] = useState<LiveFix | null>(null);
+  const [deviceKeyInput, setDeviceKeyInput] = useState(() => window.sessionStorage.getItem(DEVICE_KEY_STORAGE) ?? "");
+  const [deviceKey, setDeviceKey] = useState(() => window.sessionStorage.getItem(DEVICE_KEY_STORAGE) ?? "");
+  const [deviceError, setDeviceError] = useState("");
+  const [nearbyOrigin, setNearbyOrigin] = useState<LiveFix | null>(null);
 
   const pinsRef = useRef(pins);
   const dropPinModeRef = useRef(dropPinMode);
   const measureModeRef = useRef(measureMode);
   const measurePointsRef = useRef(measurePoints);
+  const mapClickModeRef = useRef(mapClickMode);
+  const routeCoordsRef = useRef(routeCoords);
+  const liveFixRef = useRef(liveFix);
   const basemapRef = useRef(basemap);
   const satelliteLabelsRef = useRef(satelliteLabels);
 
@@ -126,11 +280,31 @@ export default function MapApp() {
   dropPinModeRef.current = dropPinMode;
   measureModeRef.current = measureMode;
   measurePointsRef.current = measurePoints;
+  mapClickModeRef.current = mapClickMode;
+  routeCoordsRef.current = routeCoords;
+  liveFixRef.current = liveFix;
   basemapRef.current = basemap;
   satelliteLabelsRef.current = satelliteLabels;
 
+  const items = useMemo(() => mergeItems(serverItems, localItems), [serverItems, localItems]);
   const selectedPin = pins.find((pin) => pin.id === selectedPinId) ?? null;
+  const selectedItem = items.find((item) => item.id === selectedItemId) ?? null;
+  const selectedCalendar = calendarEvents.find((event) => event.id === selectedCalendarId) ?? null;
+  const selectedDevice = devices.find((device) => device.deviceId === selectedDeviceId) ?? null;
   const demoCount = pins.filter((pin) => pin.demo).length;
+  const agents = useMemo(
+    () => [...new Set(items.map((item) => item.addedByAgent).filter(Boolean))].sort(),
+    [items],
+  );
+  const visibleItems = useMemo(() => {
+    return items.filter((item) => {
+      if (item.lat == null || item.lng == null) return false;
+      if (statusFilter !== "all" && item.status !== statusFilter) return false;
+      if (agentFilter !== "all" && item.addedByAgent !== agentFilter) return false;
+      if (!locationVisible(item.scope, item.shoppingItems, scopeFilter)) return false;
+      return true;
+    });
+  }, [items, statusFilter, agentFilter, scopeFilter]);
   const coordinateHit = useMemo(() => {
     const coords = parseCoordinates(query);
     if (!coords) return null;
@@ -148,39 +322,146 @@ export default function MapApp() {
     : query.trim().length < 2
       ? []
       : suggestions;
-
   const filteredPins = useMemo(() => {
     const needle = pinFilter.trim().toLowerCase();
     return pins.filter((pin) => {
       if (categoryFilter !== "All" && pin.category !== categoryFilter) return false;
+      if (!locationVisible(pin.scope, pin.shoppingItems, scopeFilter)) return false;
       if (!needle) return true;
       const haystack = [pin.title, pin.address, pin.notes, pin.category, pin.tags.join(" ")]
         .join(" ")
         .toLowerCase();
       return haystack.includes(needle);
     });
-  }, [pins, pinFilter, categoryFilter]);
-
+  }, [pins, pinFilter, categoryFilter, scopeFilter]);
+  const placePicks = useMemo<PlaceValue[]>(() => {
+    const picks: PlaceValue[] = [];
+    for (const pin of pins) picks.push({ label: pin.title, lat: pin.lat, lng: pin.lng });
+    for (const item of items) {
+      if (item.lat != null && item.lng != null) picks.push({ label: item.title, lat: item.lat, lng: item.lng });
+    }
+    for (const event of calendarEvents) {
+      if (event.lat != null && event.lng != null) picks.push({ label: event.title, lat: event.lat, lng: event.lng });
+    }
+    for (const shop of shopResults) picks.push({ label: shop.name, lat: shop.lat, lng: shop.lng });
+    return picks.slice(0, 80);
+  }, [pins, items, calendarEvents, shopResults]);
+  const nearbyPlaces = useMemo<NearbyPlace[]>(() => {
+    const origin = nearbyOrigin ?? liveFix;
+    if (!origin) return [];
+    const places: NearbyPlace[] = [];
+    for (const pin of pins) {
+      if (!locationVisible(pin.scope, pin.shoppingItems, scopeFilter)) continue;
+      places.push({
+        id: `pin-${pin.id}`,
+        title: pin.title,
+        kind: "Pin",
+        lat: pin.lat,
+        lng: pin.lng,
+        distanceMeters: haversineMeters(origin, pin),
+      });
+    }
+    for (const item of items) {
+      if (item.lat == null || item.lng == null) continue;
+      if (!locationVisible(item.scope, item.shoppingItems, scopeFilter)) continue;
+      places.push({
+        id: `item-${item.id}`,
+        title: item.title,
+        kind: item.type === "inner_circle" ? "Inner Circle" : item.type,
+        lat: item.lat,
+        lng: item.lng,
+        distanceMeters: haversineMeters(origin, { lat: item.lat, lng: item.lng }),
+      });
+    }
+    for (const event of calendarEvents) {
+      if (event.lat == null || event.lng == null) continue;
+      if (!locationVisible(event.scope, event.shoppingItems, scopeFilter)) continue;
+      places.push({
+        id: `cal-${event.id}`,
+        title: event.title,
+        kind: "Calendar",
+        lat: event.lat,
+        lng: event.lng,
+        distanceMeters: haversineMeters(origin, { lat: event.lat, lng: event.lng }),
+      });
+    }
+    return places.sort((a, b) => a.distanceMeters - b.distanceMeters).slice(0, 40);
+  }, [nearbyOrigin, liveFix, pins, items, calendarEvents, scopeFilter]);
   const measureSummary = useMemo(() => {
     const total = pathDistanceMeters(measurePoints);
     const lastSegment =
       measurePoints.length >= 2
-        ? haversineMeters(
-            measurePoints[measurePoints.length - 2],
-            measurePoints[measurePoints.length - 1],
-          )
+        ? haversineMeters(measurePoints[measurePoints.length - 2], measurePoints[measurePoints.length - 1])
         : 0;
     return {
       total: formatDistance(total),
       segment: formatDistance(lastSegment),
-      totalMeters: total,
     };
   }, [measurePoints]);
+  const visibleShops = useMemo(
+    () =>
+      shopResults.filter((shop) => {
+        if (!shopMatchesNotes(shop, shopNotes)) return false;
+        const saved = checkedShops.find((row) => row.id === shop.id);
+        return locationVisible(saved?.scope ?? "personal", saved?.shoppingItems, scopeFilter);
+      }),
+    [shopResults, shopNotes, checkedShops, scopeFilter],
+  );
+  const visibleCalendar = useMemo(
+    () => calendarEvents.filter((event) => locationVisible(event.scope, event.shoppingItems, scopeFilter)),
+    [calendarEvents, scopeFilter],
+  );
+  const selectedShop =
+    visibleShops.find((shop) => shop.id === selectedShopId) ??
+    shopResults.find((shop) => shop.id === selectedShopId) ??
+    null;
+  const scopePins = useMemo(
+    () => pins.filter((pin) => locationVisible(pin.scope, pin.shoppingItems, scopeFilter)),
+    [pins, scopeFilter],
+  );
+  const fuelState = useMemo(() => computeFuelState(fuelProfile), [fuelProfile]);
+  const loggedPrice = useMemo(
+    () => currentFuelPrice(fuelPrices, fuelAverage, fuelGrade),
+    [fuelPrices, fuelAverage, fuelGrade],
+  );
+  const plannedStops = useMemo(() => {
+    const stops: Array<{ label: string; lat: number; lng: number }> = [];
+    for (const pin of scopePins) {
+      if (pin.status && pin.status !== "todo") continue;
+      stops.push({ label: pin.title, lat: pin.lat, lng: pin.lng });
+    }
+    for (const item of visibleItems) {
+      if (item.status !== "todo" || item.lat == null || item.lng == null) continue;
+      stops.push({ label: item.title, lat: item.lat, lng: item.lng });
+    }
+    for (const event of visibleCalendar) {
+      if (event.completed || event.lat == null || event.lng == null) continue;
+      stops.push({ label: event.title, lat: event.lat, lng: event.lng });
+    }
+    return stops.slice(0, 8);
+  }, [scopePins, visibleItems, visibleCalendar]);
 
   useEffect(() => {
     savePins(pins);
   }, [pins]);
-
+  useEffect(() => {
+    saveLocalItems(localItems);
+  }, [localItems]);
+  useEffect(() => {
+    saveCalendarEvents(calendarEvents);
+  }, [calendarEvents]);
+  useEffect(() => {
+    saveCheckedShops(checkedShops);
+  }, [checkedShops]);
+  useEffect(() => {
+    saveFuelProfile(fuelProfile);
+  }, [fuelProfile]);
+  useEffect(() => {
+    saveFuelPrices(fuelPrices, fuelAverage);
+  }, [fuelPrices, fuelAverage]);
+  useEffect(() => {
+    saveTrips(trips);
+  }, [trips]);
   useEffect(() => {
     if (!status) return;
     const handle = window.setTimeout(() => setStatus(""), 3500);
@@ -188,8 +469,92 @@ export default function MapApp() {
   }, [status]);
 
   useEffect(() => {
-    if (!mapNodeRef.current || mapRef.current) return;
+    let cancelled = false;
+    async function refreshItems() {
+      try {
+        const response = await fetch("/api/items");
+        const body = (await response.json()) as { items?: AtlasItem[] };
+        if (!cancelled) setServerItems(body.items ?? []);
+      } catch {
+        if (!cancelled) setServerItems([]);
+      }
+    }
+    void refreshItems();
+    const handle = window.setInterval(() => void refreshItems(), 20000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(handle);
+    };
+  }, []);
 
+  useEffect(() => {
+    if (!deviceKey) return;
+    let cancelled = false;
+    async function refreshDevices() {
+      try {
+        const response = await fetch("/api/devices", {
+          headers: { Authorization: `Bearer ${deviceKey}` },
+        });
+        const body = (await response.json()) as { devices?: TrackedDevice[]; error?: string };
+        if (!response.ok) throw new Error(body.error || "Could not load devices.");
+        if (!cancelled) {
+          setDevices(body.devices ?? []);
+          setDeviceError("");
+        }
+      } catch (error) {
+        if (!cancelled) setDeviceError(error instanceof Error ? error.message : "Could not load devices.");
+      }
+    }
+    void refreshDevices();
+    const handle = window.setInterval(() => void refreshDevices(), 8000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(handle);
+    };
+  }, [deviceKey]);
+
+  useEffect(() => {
+    if (!deviceKey) return;
+    let cancelled = false;
+    async function refreshFuel() {
+      try {
+        const headers = { Authorization: `Bearer ${deviceKey}` };
+        const [profileResponse, priceResponse, tripResponse] = await Promise.all([
+          fetch("/api/fuel", { headers }),
+          fetch("/api/fuel/prices", { headers }),
+          fetch("/api/trips", { headers }),
+        ]);
+        if (profileResponse.ok) {
+          const body = (await profileResponse.json()) as { profile?: FuelProfile };
+          if (!cancelled && body.profile) {
+            const profile = sanitizeFuelProfile(body.profile);
+            setFuelProfile(profile);
+            setFuelGrade(profile.fuelGrade);
+          }
+        }
+        if (priceResponse.ok) {
+          const body = (await priceResponse.json()) as { prices?: FuelPrice[]; areaAverage?: FuelAreaAverage | null };
+          if (!cancelled) {
+            setFuelPrices(body.prices ?? []);
+            setFuelAverage(body.areaAverage ?? null);
+          }
+        }
+        if (tripResponse.ok) {
+          const body = (await tripResponse.json()) as { trips?: TripLog[] };
+          if (!cancelled) setTrips(body.trips ?? []);
+        }
+      } catch {
+        // Browser-local fuel data stays available if the shared store is locked.
+      }
+    }
+    void refreshFuel();
+    return () => {
+      cancelled = true;
+    };
+  }, [deviceKey]);
+
+  useEffect(() => {
+    if (!mapNodeRef.current || mapRef.current) return;
     const map = new MapLibreMap({
       container: mapNodeRef.current,
       style: styleForBasemap("street", true) as string,
@@ -206,7 +571,6 @@ export default function MapApp() {
       pitchWithRotate: true,
       touchPitch: true,
     });
-
     mapRef.current = map;
 
     const updateHudFromCenter = () => {
@@ -218,6 +582,7 @@ export default function MapApp() {
         pitch: map.getPitch(),
         bearing: map.getBearing(),
       });
+      updateLiveRing(map, liveMarkerRef.current, liveFixRef.current);
     };
 
     map.on("load", () => {
@@ -225,37 +590,62 @@ export default function MapApp() {
       setMapReady(true);
       updateHudFromCenter();
     });
-
     map.on("error", (event) => {
       const message = event.error?.message ?? "";
       if (/ajax|failed to fetch|404|tile/i.test(message)) return;
       setMapError(message || "The map failed to load.");
     });
-
     map.on("mousemove", (event) => {
-      setHud((current) => ({
-        ...current,
-        lat: event.lngLat.lat,
-        lng: event.lngLat.lng,
-      }));
+      setHud((current) => ({ ...current, lat: event.lngLat.lat, lng: event.lngLat.lng }));
     });
-
     map.on("move", updateHudFromCenter);
-
     map.on("click", (event: MapMouseEvent) => {
-      if (measureModeRef.current) {
-        const next = [
+      const mode = mapClickModeRef.current;
+      if (mode === "measure" || measureModeRef.current) {
+        setMeasurePoints([
           ...measurePointsRef.current,
           { lng: event.lngLat.lng, lat: event.lngLat.lat },
-        ];
-        setMeasurePoints(next);
+        ]);
         return;
       }
-      if (dropPinModeRef.current) {
+      if (mode === "route-from" || mode === "route-to") {
+        const place = {
+          label: `${formatCoord(event.lngLat.lat)}, ${formatCoord(event.lngLat.lng)}`,
+          lat: event.lngLat.lat,
+          lng: event.lngLat.lng,
+        };
+        if (mode === "route-from") setRouteFrom(place);
+        else setRouteTo(place);
+        setMapClickMode("none");
+        setStatus("Route point set from the map.");
+        return;
+      }
+      if (mode === "circle") {
+        setCirclePlace({
+          label: `${formatCoord(event.lngLat.lat)}, ${formatCoord(event.lngLat.lng)}`,
+          lat: event.lngLat.lat,
+          lng: event.lngLat.lng,
+        });
+        setMapClickMode("none");
+        setSidebarTab("circle");
+        setSidebarOpen(true);
+        return;
+      }
+      if (mode === "agent") {
+        setAgentPlace({
+          label: `${formatCoord(event.lngLat.lat)}, ${formatCoord(event.lngLat.lng)}`,
+          lat: event.lngLat.lat,
+          lng: event.lngLat.lng,
+        });
+        setMapClickMode("none");
+        setSidebarTab("agent");
+        setSidebarOpen(true);
+        return;
+      }
+      if (mode === "pin" || dropPinModeRef.current) {
         void openDraftAt(event.lngLat.lat, event.lngLat.lng);
       }
     });
-
     map.on("contextmenu", (event: MapMouseEvent) => {
       event.preventDefault();
       if (measureModeRef.current) return;
@@ -263,14 +653,24 @@ export default function MapApp() {
     });
 
     const pinMarkers = pinMarkersRef;
+    const itemMarkers = itemMarkersRef;
+    const calendarMarkers = calendarMarkersRef;
+    const shopMarkers = shopMarkersRef;
+    const deviceMarkers = deviceMarkersRef;
+    const routeMarkers = routeMarkersRef;
     const measureMarkers = measureMarkersRef;
-    const searchMarker = searchMarkerRef;
-    const locateMarker = locateMarkerRef;
+    const liveMarker = liveMarkerRef;
     return () => {
       pinMarkers.current.forEach((marker) => marker.remove());
+      itemMarkers.current.forEach((marker) => marker.remove());
+      calendarMarkers.current.forEach((marker) => marker.remove());
+      shopMarkers.current.forEach((marker) => marker.remove());
+      deviceMarkers.current.forEach((marker) => marker.remove());
+      routeMarkers.current.forEach((marker) => marker.remove());
       measureMarkers.current.forEach((marker) => marker.remove());
-      searchMarker.current?.remove();
-      locateMarker.current?.remove();
+      searchMarkerRef.current?.remove();
+      locateMarkerRef.current?.remove();
+      liveMarker.current?.remove();
       map.remove();
       mapRef.current = null;
     };
@@ -287,33 +687,185 @@ export default function MapApp() {
     const onStyle = () => {
       enhanceStyle(map, basemap);
       syncMeasureGraphics(map, measurePointsRef.current, measureMarkersRef);
+      syncRouteGraphics(map, routeCoordsRef.current);
+      syncFuelRange(map, fuelRangeRing, liveFix ?? nearbyOrigin, fuelState.estimatedMilesLeft);
     };
     map.once("style.load", onStyle);
     return () => {
       map.off("style.load", onStyle);
     };
-  }, [basemap, satelliteLabels, mapReady]);
+  }, [basemap, satelliteLabels, mapReady, fuelRangeRing, fuelState.estimatedMilesLeft, liveFix, nearbyOrigin]);
 
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
     pinMarkersRef.current.forEach((marker) => marker.remove());
-    pinMarkersRef.current = pins.map((pin) => {
+    pinMarkersRef.current = scopePins.map((pin) => {
       const el = document.createElement("button");
       el.type = "button";
       el.className = "pin-marker";
       el.style.setProperty("--pin", CATEGORY_COLORS[pin.category]);
       el.title = pin.title;
       el.setAttribute("aria-label", pin.title);
+      const progress = shoppingProgress(pin.shoppingItems);
+      if (progress) {
+        const pill = document.createElement("span");
+        pill.className = "marker-progress";
+        pill.textContent = progress.label;
+        el.append(pill);
+      }
       el.addEventListener("click", (event) => {
         event.stopPropagation();
         flyToPinRef.current(pin);
       });
+      return new Marker({ element: el, anchor: "bottom" }).setLngLat([pin.lng, pin.lat]).addTo(map);
+    });
+  }, [scopePins, mapReady]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    itemMarkersRef.current.forEach((marker) => marker.remove());
+    itemMarkersRef.current = visibleItems.map((item) => {
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = markerClass(item.status, item.type === "inner_circle");
+      el.textContent = markerGlyph(item.status);
+      el.title = item.title;
+      const progress = shoppingProgress(item.shoppingItems);
+      if (progress) {
+        const pill = document.createElement("span");
+        pill.className = "marker-progress";
+        pill.textContent = progress.label;
+        el.append(pill);
+      }
+      el.addEventListener("click", (event) => {
+        event.stopPropagation();
+        flyToItemRef.current(item);
+      });
       return new Marker({ element: el, anchor: "bottom" })
-        .setLngLat([pin.lng, pin.lat])
+        .setLngLat([item.lng as number, item.lat as number])
         .addTo(map);
     });
-  }, [pins, mapReady]);
+  }, [visibleItems, mapReady]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    calendarMarkersRef.current.forEach((marker) => marker.remove());
+    calendarMarkersRef.current = visibleCalendar
+      .filter((event) => event.lat != null && event.lng != null)
+      .map((event) => {
+        const el = document.createElement("button");
+        el.type = "button";
+        el.className = event.completed ? "atlas-marker status-done" : "atlas-marker calendar-marker";
+        el.textContent = event.completed ? "●" : "C";
+        el.title = event.title;
+        const progress = shoppingProgress(event.shoppingItems);
+        if (progress) {
+          const pill = document.createElement("span");
+          pill.className = "marker-progress";
+          pill.textContent = progress.label;
+          el.append(pill);
+        }
+        el.addEventListener("click", (click) => {
+          click.stopPropagation();
+          setSelectedCalendarId(event.id);
+          setSelectedPinId(null);
+          setSelectedItemId(null);
+          setSelectedShopId(null);
+          flyToStreet(event.lat as number, event.lng as number);
+          setSidebarTab("calendar");
+          setSidebarOpen(true);
+        });
+        return new Marker({ element: el, anchor: "bottom" })
+          .setLngLat([event.lng as number, event.lat as number])
+          .addTo(map);
+      });
+  }, [visibleCalendar, mapReady]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    shopMarkersRef.current.forEach((marker) => marker.remove());
+    const checkedIds = new Set(checkedShops.filter((shop) => shop.checked).map((shop) => shop.id));
+    shopMarkersRef.current = visibleShops.map((shop) => {
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = checkedIds.has(shop.id) ? "atlas-marker status-passed" : "atlas-marker shop-marker";
+      el.textContent = checkedIds.has(shop.id) ? "✓" : "S";
+      el.title = shop.name;
+      const saved = checkedShops.find((row) => row.id === shop.id);
+      const progress = shoppingProgress(saved?.shoppingItems);
+      if (progress) {
+        const pill = document.createElement("span");
+        pill.className = "marker-progress";
+        pill.textContent = progress.label;
+        el.append(pill);
+      }
+      el.addEventListener("click", (event) => {
+        event.stopPropagation();
+        setSelectedShopId(shop.id);
+        setSelectedPinId(null);
+        setSelectedItemId(null);
+        setSelectedCalendarId(null);
+        flyToStreet(shop.lat, shop.lng);
+        setSidebarTab("shops");
+        setSidebarOpen(true);
+      });
+      return new Marker({ element: el, anchor: "bottom" }).setLngLat([shop.lng, shop.lat]).addTo(map);
+    });
+  }, [visibleShops, checkedShops, mapReady]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    fuelMarkersRef.current.forEach((marker) => marker.remove());
+    fuelMarkersRef.current = fuelStations.map((station) => {
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = "fuel-marker";
+      el.textContent = "G";
+      el.title = station.name;
+      el.addEventListener("click", (event) => {
+        event.stopPropagation();
+        flyToStreet(station.lat, station.lng);
+        setSidebarTab("fuel");
+        setSidebarOpen(true);
+      });
+      return new Marker({ element: el, anchor: "bottom" }).setLngLat([station.lng, station.lat]).addTo(map);
+    });
+  }, [fuelStations, mapReady]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    syncFuelRange(map, fuelRangeRing, liveFix ?? nearbyOrigin, fuelState.estimatedMilesLeft);
+  }, [fuelRangeRing, liveFix, nearbyOrigin, fuelState.estimatedMilesLeft, mapReady]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    deviceMarkersRef.current.forEach((marker) => marker.remove());
+    deviceMarkersRef.current = devices.map((device) => {
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = "device-marker";
+      el.title = device.name;
+      const arrow = document.createElement("span");
+      arrow.className = "device-heading";
+      arrow.style.transform = `rotate(${device.heading ?? 0}deg)`;
+      el.append(arrow);
+      el.addEventListener("click", (event) => {
+        event.stopPropagation();
+        setSelectedDeviceId(device.deviceId);
+        setSelectedItemId(null);
+        setSelectedPinId(null);
+        flyToStreet(device.lat, device.lng);
+      });
+      return new Marker({ element: el, anchor: "center" }).setLngLat([device.lng, device.lat]).addTo(map);
+    });
+  }, [devices, mapReady]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -322,10 +874,42 @@ export default function MapApp() {
   }, [measurePoints, mapReady]);
 
   useEffect(() => {
-    if (coordinateHit || query.trim().length < 2) {
-      return;
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    syncRouteGraphics(map, routeCoords);
+    routeMarkersRef.current.forEach((marker) => marker.remove());
+    routeMarkersRef.current = [];
+    if (routeFrom) {
+      const el = document.createElement("div");
+      el.className = "route-marker start";
+      el.textContent = "A";
+      routeMarkersRef.current.push(new Marker({ element: el }).setLngLat([routeFrom.lng, routeFrom.lat]).addTo(map));
     }
+    if (routeTo) {
+      const el = document.createElement("div");
+      el.className = "route-marker end";
+      el.textContent = "B";
+      routeMarkersRef.current.push(new Marker({ element: el }).setLngLat([routeTo.lng, routeTo.lat]).addTo(map));
+    }
+  }, [routeCoords, routeFrom, routeTo, mapReady]);
 
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    liveMarkerRef.current?.remove();
+    liveMarkerRef.current = null;
+    if (!liveFix) return;
+    const el = document.createElement("div");
+    el.className = "live-gps";
+    el.innerHTML = `<span class="live-accuracy"></span><span class="live-heading"></span><span class="live-dot"></span>`;
+    liveMarkerRef.current = new Marker({ element: el, anchor: "center" })
+      .setLngLat([liveFix.lng, liveFix.lat])
+      .addTo(map);
+    updateLiveRing(map, liveMarkerRef.current, liveFix);
+  }, [liveFix, mapReady]);
+
+  useEffect(() => {
+    if (coordinateHit || query.trim().length < 2) return;
     const handle = window.setTimeout(() => {
       const map = mapRef.current;
       const center = map?.getCenter();
@@ -341,19 +925,51 @@ export default function MapApp() {
           setSuggestions(body.hits ?? []);
           if (searchFocusedRef.current) setSearchOpen(true);
         })
-        .catch(() => {
-          setSuggestions([]);
-        });
+        .catch(() => setSuggestions([]));
     }, 380);
-
     return () => window.clearTimeout(handle);
   }, [query, coordinateHit]);
 
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    map.getCanvas().style.cursor = dropPinMode || measureMode ? "crosshair" : "";
-  }, [dropPinMode, measureMode]);
+    const picking = dropPinMode || measureMode || mapClickMode !== "none";
+    map.getCanvas().style.cursor = picking ? "crosshair" : "";
+  }, [dropPinMode, measureMode, mapClickMode]);
+
+  useEffect(() => {
+    if (!liveEnabled) {
+      if (watchIdRef.current != null) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+      return;
+    }
+    if (!navigator.geolocation) {
+      return;
+    }
+    watchIdRef.current = navigator.geolocation.watchPosition(
+      (position) => {
+        const next: LiveFix = {
+          lat: position.coords.latitude,
+          lng: position.coords.longitude,
+          accuracy: position.coords.accuracy || 25,
+          heading: Number.isFinite(position.coords.heading) ? position.coords.heading : null,
+          speed: Number.isFinite(position.coords.speed) ? position.coords.speed : null,
+        };
+        setLiveFix(next);
+        setNearbyOrigin(next);
+      },
+      () => setStatus("Live location permission was denied or unavailable."),
+      { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 },
+    );
+    return () => {
+      if (watchIdRef.current != null) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+    };
+  }, [liveEnabled]);
 
   async function openDraftAt(lat: number, lng: number, preset?: Partial<DraftPin>) {
     setSelectedPinId(null);
@@ -367,8 +983,11 @@ export default function MapApp() {
       category: preset?.category ?? "Other",
       tags: preset?.tags ?? "",
       notes: preset?.notes ?? "",
+      scope: preset?.scope ?? (scopeFilter === "business" ? "business" : "personal"),
+      businessTag: preset?.businessTag ?? "",
     });
     setDropPinMode(false);
+    setMapClickMode("none");
     try {
       const response = await fetch(`/api/reverse?lat=${lat}&lng=${lng}`);
       const body = (await response.json()) as { address?: string };
@@ -398,12 +1017,29 @@ export default function MapApp() {
 
   function flyToPin(pin: Pin) {
     setSelectedPinId(pin.id);
+    setSelectedItemId(null);
+    setSelectedCalendarId(null);
+    setSelectedShopId(null);
+    setSelectedDeviceId(null);
     setActiveHit(null);
     setDraft(null);
     if (window.innerWidth <= 980) setSidebarOpen(false);
     flyToStreet(pin.lat, pin.lng);
   }
   flyToPinRef.current = flyToPin;
+  flyToItemRef.current = flyToItem;
+
+  function flyToItem(item: AtlasItem) {
+    if (item.lat == null || item.lng == null) return;
+    setSelectedItemId(item.id);
+    setSelectedPinId(null);
+    setSelectedCalendarId(null);
+    setSelectedShopId(null);
+    setSelectedDeviceId(null);
+    setActiveHit(null);
+    if (window.innerWidth <= 980) setSidebarOpen(false);
+    flyToStreet(item.lat, item.lng);
+  }
 
   function placeSearchMarker(hit: SearchHit) {
     const map = mapRef.current;
@@ -423,9 +1059,7 @@ export default function MapApp() {
     setSearchOpen(false);
     setSuggestions([]);
     setQuery(hit.name === "Coordinates" ? hit.label : hit.name);
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     placeSearchMarker(hit);
     flyToStreet(hit.lat, hit.lng);
   }
@@ -481,7 +1115,6 @@ export default function MapApp() {
       .map((tag) => tag.trim())
       .filter(Boolean)
       .slice(0, 12);
-
     if (draft.id) {
       setPins((current) =>
         current.map((pin) =>
@@ -495,6 +1128,8 @@ export default function MapApp() {
                 lng: draft.lng,
                 address: draft.address.trim(),
                 notes: draft.notes.trim(),
+                scope: draft.scope,
+                businessTag: draft.scope === "business" ? draft.businessTag.trim() : "",
                 demo: false,
                 updatedAt: now,
               }
@@ -512,6 +1147,10 @@ export default function MapApp() {
         lng: draft.lng,
         address: draft.address.trim(),
         notes: draft.notes.trim(),
+        scope: draft.scope,
+        businessTag: draft.scope === "business" ? draft.businessTag.trim() : "",
+        shoppingItems: [],
+        status: "todo",
         createdAt: now,
         updatedAt: now,
       };
@@ -532,6 +1171,8 @@ export default function MapApp() {
       lng: pin.lng,
       address: pin.address,
       notes: pin.notes,
+      scope: pin.scope ?? "personal",
+      businessTag: pin.businessTag ?? "",
     });
     setSelectedPinId(pin.id);
   }
@@ -547,14 +1188,6 @@ export default function MapApp() {
     setStatus("Demo pins cleared.");
   }
 
-  function exportJson() {
-    downloadText("street-atlas-pins.json", JSON.stringify(pins, null, 2), "application/json");
-  }
-
-  function exportCsv() {
-    downloadText("street-atlas-pins.csv", pinsToCsv(pins), "text/csv");
-  }
-
   async function importFile(file: File) {
     if (file.size > MAX_IMPORT_BYTES) {
       setStatus("Import file is too large.");
@@ -563,11 +1196,8 @@ export default function MapApp() {
     const text = await file.text();
     let imported: Pin[] = [];
     try {
-      if (file.name.toLowerCase().endsWith(".csv") || text.includes("latitude")) {
-        imported = parsePinsCsv(text);
-      } else {
-        imported = sanitizePins(JSON.parse(text) as unknown);
-      }
+      if (file.name.toLowerCase().endsWith(".csv") || text.includes("latitude")) imported = parsePinsCsv(text);
+      else imported = sanitizePins(JSON.parse(text) as unknown);
     } catch {
       setStatus("Could not read that file.");
       return;
@@ -595,11 +1225,7 @@ export default function MapApp() {
       map.easeTo({ pitch: 0, duration: 700 });
       setEyeLevel(false);
     } else {
-      map.easeTo({
-        pitch: 78,
-        zoom: Math.max(map.getZoom(), 17.2),
-        duration: 800,
-      });
+      map.easeTo({ pitch: 78, zoom: Math.max(map.getZoom(), 17.2), duration: 800 });
       setEyeLevel(true);
     }
   }
@@ -609,38 +1235,568 @@ export default function MapApp() {
     setEyeLevel(false);
   }
 
-  function locateMe() {
+  function currentPlace(): PlaceValue | null {
+    if (liveFix) return { label: "My live location", lat: liveFix.lat, lng: liveFix.lng };
+    return null;
+  }
+
+  function readBrowserLocation(setter: (value: PlaceValue) => void) {
+    if (liveFix) {
+      setter({ label: "My live location", lat: liveFix.lat, lng: liveFix.lng });
+      return;
+    }
     if (!navigator.geolocation) {
       setStatus("Geolocation is not available in this browser.");
       return;
     }
     navigator.geolocation.getCurrentPosition(
       (position) => {
-        const { latitude, longitude } = position.coords;
-        const map = mapRef.current;
-        if (!map) return;
-        locateMarkerRef.current?.remove();
-        const el = document.createElement("div");
-        el.className = "locate-marker";
-        locateMarkerRef.current = new Marker({ element: el })
-          .setLngLat([longitude, latitude])
-          .addTo(map);
-        flyToStreet(latitude, longitude);
-        setStatus("Centered on your current location.");
+        setter({
+          label: "My location",
+          lat: position.coords.latitude,
+          lng: position.coords.longitude,
+        });
       },
       () => setStatus("Location permission was denied or unavailable."),
       { enableHighAccuracy: true, timeout: 10000 },
     );
   }
 
+  function locateMe() {
+    readBrowserLocation((place) => {
+      const map = mapRef.current;
+      if (!map) return;
+      locateMarkerRef.current?.remove();
+      const el = document.createElement("div");
+      el.className = "locate-marker";
+      locateMarkerRef.current = new Marker({ element: el }).setLngLat([place.lng, place.lat]).addTo(map);
+      flyToStreet(place.lat, place.lng);
+      setStatus("Centered on your current location.");
+    });
+  }
+
+  function directionsHere(place: PlaceValue, fromLive = false) {
+    const from = fromLive ? currentPlace() : routeFrom ?? currentPlace() ?? mapCenterPlace();
+    if (from) setRouteFrom(from);
+    setRouteTo(place);
+    setSidebarTab("route");
+    setSidebarOpen(true);
+    setStatus("Destination set. Get Route when ready.");
+  }
+
+  function mapCenterPlace(): PlaceValue | null {
+    const map = mapRef.current;
+    if (!map) return null;
+    const center = map.getCenter();
+    return { label: "Map center", lat: center.lat, lng: center.lng };
+  }
+
+  async function getRoute(from = routeFrom, to = routeTo, mode = routeMode) {
+    if (!from || !to) {
+      setRouteError("Set both a From and a To place.");
+      return;
+    }
+    setRouteLoading(true);
+    setRouteError("");
+    try {
+      const params = new URLSearchParams({
+        mode,
+        fromLat: String(from.lat),
+        fromLng: String(from.lng),
+        toLat: String(to.lat),
+        toLng: String(to.lng),
+      });
+      const response = await fetch(`/api/route?${params.toString()}`);
+      const body = (await response.json()) as RouteResult & {
+        coordinates?: [number, number][];
+        error?: string;
+      };
+      if (!response.ok) throw new Error(body.error || "Routing failed");
+      setRouteResult({
+        mode: body.mode,
+        distanceMeters: body.distanceMeters,
+        durationSeconds: body.durationSeconds,
+        steps: body.steps ?? [],
+      });
+      setRouteCoords(body.coordinates ?? []);
+      const map = mapRef.current;
+      if (map && body.coordinates && body.coordinates.length > 1) {
+        const lngs = body.coordinates.map((pair) => pair[0]);
+        const lats = body.coordinates.map((pair) => pair[1]);
+        map.fitBounds(
+          [
+            [Math.min(...lngs), Math.min(...lats)],
+            [Math.max(...lngs), Math.max(...lats)],
+          ],
+          { padding: 80, duration: 900, maxZoom: 16 },
+        );
+      }
+    } catch (error) {
+      setRouteError(error instanceof Error ? error.message : "Routing failed");
+    } finally {
+      setRouteLoading(false);
+    }
+  }
+
+  function clearRoute() {
+    setRouteFrom(null);
+    setRouteTo(null);
+    setRouteResult(null);
+    setRouteCoords([]);
+    setRouteError("");
+    setStepsOpen(false);
+  }
+
+  async function geocodeLocation(location: string): Promise<SearchHit | null> {
+    if (!location.trim()) return null;
+    const coords = parseCoordinates(location);
+    if (coords) {
+      return {
+        id: "coords",
+        name: location,
+        label: location,
+        lat: coords.lat,
+        lng: coords.lng,
+        source: "coordinates",
+      };
+    }
+    const response = await fetch(`/api/search?q=${encodeURIComponent(location.trim())}`);
+    const body = (await response.json()) as { hits?: SearchHit[] };
+    return body.hits?.[0] ?? null;
+  }
+
+  async function saveCalendarEvent() {
+    const title = calendarDraft.title.trim();
+    if (!title) {
+      setStatus("Add a calendar title.");
+      return;
+    }
+    const hit = calendarDraft.location ? await geocodeLocation(calendarDraft.location) : null;
+    const now = new Date().toISOString();
+    const event: CalendarEvent = {
+      id: crypto.randomUUID(),
+      title,
+      start: calendarDraft.start,
+      end: "",
+      location: calendarDraft.location,
+      address: hit?.label ?? calendarDraft.location,
+      lat: hit?.lat ?? null,
+      lng: hit?.lng ?? null,
+      notes: calendarDraft.notes,
+      completed: false,
+      shoppingItems: [],
+      scope: calendarDraft.scope,
+      businessTag: calendarDraft.scope === "business" ? calendarDraft.businessTag.trim() : "",
+      createdAt: now,
+      updatedAt: now,
+    };
+    setCalendarEvents((current) => [event, ...current]);
+    setCalendarDraft({ title: "", start: "", location: "", notes: "", scope: calendarDraft.scope, businessTag: calendarDraft.businessTag });
+    if (event.lat != null && event.lng != null) flyToStreet(event.lat, event.lng);
+    setStatus(hit ? "Calendar event saved on this device." : "Calendar event saved. Add a mappable location to plot it.");
+  }
+
+  async function importIcs(file: File) {
+    const parsed = parseIcs(await file.text());
+    const next: CalendarEvent[] = [];
+    for (const row of parsed) {
+      const hit = row.location ? await geocodeLocation(row.location) : null;
+      const now = new Date().toISOString();
+      next.push({
+        id: crypto.randomUUID(),
+        title: row.title,
+        start: row.start ?? "",
+        end: row.end ?? "",
+        location: row.location,
+        address: hit?.label ?? row.location,
+        lat: hit?.lat ?? null,
+        lng: hit?.lng ?? null,
+        notes: row.notes ?? "",
+        completed: false,
+        shoppingItems: [],
+        scope: row.scope ?? calendarDraft.scope,
+        businessTag:
+          (row.scope ?? calendarDraft.scope) === "business"
+            ? (row.businessTag || calendarDraft.businessTag).trim()
+            : "",
+        createdAt: now,
+        updatedAt: now,
+      });
+      await new Promise((resolve) => window.setTimeout(resolve, 1100));
+    }
+    setCalendarEvents((current) => [...next, ...current]);
+    setStatus(`Imported ${next.length} calendar event${next.length === 1 ? "" : "s"}.`);
+  }
+
+  async function searchShops() {
+    const selected = pins.find((pin) => pin.id === selectedPinId);
+    const center = selected
+      ? { lat: selected.lat, lng: selected.lng }
+      : mapRef.current?.getCenter() ?? DEFAULT_CENTER;
+    setShopLoading(true);
+    setShopError("");
+    try {
+      const params = new URLSearchParams({
+        lat: String(center.lat),
+        lng: String(center.lng),
+        radius: String(shopRadius),
+        preset: shopPreset === "custom" ? "groceries" : shopPreset,
+      });
+      if (shopPreset === "custom" && shopKeyword.trim()) params.set("q", shopKeyword.trim());
+      const response = await fetch(`/api/shops?${params.toString()}`);
+      const body = (await response.json()) as { shops?: ShopResult[]; error?: string };
+      if (!response.ok) throw new Error(body.error || "Shop search failed");
+      setShopResults(body.shops ?? []);
+      if ((body.shops ?? []).length === 0) setShopError("No nearby shops found for that search.");
+    } catch (error) {
+      setShopError(error instanceof Error ? error.message : "Shop search failed");
+    } finally {
+      setShopLoading(false);
+    }
+  }
+
+  function toggleShopChecked(shop: ShopResult) {
+    setCheckedShops((current) => {
+      const existing = current.find((row) => row.id === shop.id);
+      if (existing) {
+        return current.map((row) =>
+          row.id === shop.id ? { ...row, checked: !row.checked, savedAt: new Date().toISOString() } : row,
+        );
+      }
+      return [
+        {
+          ...shop,
+          checked: true,
+          notes: "",
+          savedAt: new Date().toISOString(),
+          scope: scopeFilter === "business" ? "business" : "personal",
+          businessTag: "",
+          shoppingItems: [],
+        },
+        ...current,
+      ];
+    });
+  }
+
+  async function persistItem(item: AtlasItem, method: "POST" | "PATCH" = "POST") {
+    setLocalItems((current) => upsertLocalItem(current, item));
+    try {
+      const response = await fetch(method === "POST" ? "/api/board" : `/api/board/${item.id}`, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(item),
+      });
+      if (response.ok) {
+        const body = (await response.json()) as { item?: AtlasItem };
+        if (body.item) {
+          setServerItems((current) => upsertLocalItem(current, body.item as AtlasItem));
+        }
+      }
+    } catch {
+      // Local storage keeps the map usable if the shared store is unavailable.
+    }
+  }
+
+  async function submitCircleRequest() {
+    if (!circleName.trim() || !circleNeed.trim() || !circlePlace) {
+      setCircleMessage("Name, location, and what you need are required.");
+      return;
+    }
+    const now = new Date().toISOString();
+    const item: AtlasItem = {
+      id: crypto.randomUUID(),
+      type: "inner_circle",
+      title: circlePlace.label,
+      address: circlePlace.label,
+      lat: circlePlace.lat,
+      lng: circlePlace.lng,
+      status: "todo",
+      statusReason: "",
+      requestedBy: circleName.trim(),
+      addedByAgent: "",
+      itemsToGetOrDo: circleNeed.trim(),
+      dueDate: circleDue,
+      notes: circleNotes.trim(),
+      tags: ["inner-circle"],
+      shoppingItems: circleNeed
+        .split(/[\n,;]/)
+        .map((name) => name.trim())
+        .filter(Boolean)
+        .map((name) => ({
+          id: crypto.randomUUID(),
+          name,
+          status: "needed" as const,
+          scope: circleScope,
+          businessTag: circleScope === "business" ? circleBusinessTag.trim() : undefined,
+        })),
+      scope: circleScope,
+      businessTag: circleScope === "business" ? circleBusinessTag.trim() : "",
+      createdAt: now,
+      updatedAt: now,
+    };
+    try {
+      const response = await fetch("/api/requests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(item),
+      });
+      const body = (await response.json()) as { item?: AtlasItem; error?: string };
+      if (!response.ok) throw new Error(body.error || "Could not save that request.");
+      if (body.item) {
+        setServerItems((current) => upsertLocalItem(current, body.item as AtlasItem));
+        setLocalItems((current) => upsertLocalItem(current, body.item as AtlasItem));
+      }
+      setCircleMessage("Inner Circle request saved.");
+    } catch {
+      await persistItem(item);
+      setCircleMessage("Request saved on this device.");
+    }
+    setCircleNeed("");
+    setCircleNotes("");
+    flyToStreet(circlePlace.lat, circlePlace.lng);
+  }
+
+  async function addAgentPlace() {
+    if (!agentTitle.trim() || !agentPlace) {
+      setStatus("Add a title and location for the checked place.");
+      return;
+    }
+    const now = new Date().toISOString();
+    const item: AtlasItem = {
+      id: crypto.randomUUID(),
+      type: "task",
+      title: agentTitle.trim(),
+      address: agentPlace.label,
+      lat: agentPlace.lat,
+      lng: agentPlace.lng,
+      status: "todo",
+      statusReason: agentReason.trim(),
+      requestedBy: "",
+      addedByAgent: agentName.trim() || "Jarvis",
+      itemsToGetOrDo: "",
+      dueDate: "",
+      notes: "",
+      tags: [],
+      shoppingItems: [],
+      scope: agentScope,
+      businessTag: agentScope === "business" ? agentBusinessTag.trim() : "",
+      createdAt: now,
+      updatedAt: now,
+    };
+    await persistItem(item);
+    setAgentTitle("");
+    flyToStreet(agentPlace.lat, agentPlace.lng);
+    setStatus("Checked place added.");
+  }
+
+  async function updateItemStatus(item: AtlasItem, nextStatus: ItemStatus, reason: string) {
+    const next = {
+      ...item,
+      status: nextStatus,
+      statusReason: reason,
+      updatedAt: new Date().toISOString(),
+    };
+    await persistItem(next, "PATCH");
+  }
+
+  async function copyApiInfo() {
+    const origin = window.location.origin;
+    const text = [
+      "Street Atlas item API",
+      `GET ${origin}/api/items`,
+      `POST ${origin}/api/items`,
+      `PATCH ${origin}/api/items/:id`,
+      `DELETE ${origin}/api/items/:id`,
+      "Auth: Authorization: Bearer <STREET_ATLAS_API_KEY> or X-API-Key: <STREET_ATLAS_API_KEY>",
+      "Schema:",
+      JSON.stringify(
+        {
+          id: "string",
+          type: "task | inner_circle | calendar | shop | pin",
+          title: "string",
+          address: "string",
+          lat: "number",
+          lng: "number",
+          status: "todo | passed | failed | done | unchecked",
+          statusReason: "string",
+          requestedBy: "string",
+          addedByAgent: "string",
+          itemsToGetOrDo: "string",
+          dueDate: "ISO date or datetime",
+          notes: "string",
+          tags: ["string"],
+          scope: "personal | business",
+          businessTag: "string",
+          shoppingItems: [],
+          createdAt: "ISO datetime",
+          updatedAt: "ISO datetime",
+        },
+        null,
+        2,
+      ),
+    ].join("\n");
+    await navigator.clipboard.writeText(text);
+    setApiCopied(true);
+    window.setTimeout(() => setApiCopied(false), 2000);
+  }
+
+  function tripOrigin() {
+    if (liveFix) return { lat: liveFix.lat, lng: liveFix.lng, label: "My live location" };
+    if (routeFrom) return routeFrom;
+    return { label: "Corpus Christi start", lat: DEFAULT_CENTER.lat, lng: DEFAULT_CENTER.lng };
+  }
+
+  async function persistFuelProfile(next: FuelProfile) {
+    const profile = sanitizeFuelProfile(next);
+    setFuelProfile(profile);
+    setFuelGrade(profile.fuelGrade);
+    if (!deviceKey) return;
+    try {
+      await fetch("/api/fuel", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${deviceKey}` },
+        body: JSON.stringify(profile),
+      });
+    } catch {
+      // Local profile remains the source of truth if the shared store is unavailable.
+    }
+  }
+
+  async function searchFuelStations() {
+    const origin = tripOrigin() ?? DEFAULT_CENTER;
+    setFuelLoading(true);
+    setFuelError("");
+    try {
+      const params = new URLSearchParams({
+        lat: String(origin.lat),
+        lng: String(origin.lng),
+        radius: String(fuelRadius),
+      });
+      const response = await fetch(`/api/fuel/stations?${params.toString()}`);
+      const body = (await response.json()) as { stations?: FuelStation[]; error?: string };
+      if (!response.ok) throw new Error(body.error || "Gas station search failed");
+      setFuelStations(body.stations ?? []);
+      if ((body.stations ?? []).length === 0) setFuelError("No nearby gas stations found.");
+    } catch (error) {
+      setFuelError(error instanceof Error ? error.message : "Gas station search failed");
+    } finally {
+      setFuelLoading(false);
+    }
+  }
+
+  async function logStationPrice(station: FuelStation, pricePerGallon: number) {
+    const price: FuelPrice = {
+      id: `${station.id}-${fuelGrade}`,
+      stationId: station.id,
+      name: station.name,
+      lat: station.lat,
+      lng: station.lng,
+      pricePerGallon,
+      grade: fuelGrade,
+      source: "map",
+      updatedAt: new Date().toISOString(),
+    };
+    setFuelPrices((current) => [price, ...current.filter((row) => row.id !== price.id)]);
+    if (!deviceKey) return;
+    try {
+      await fetch("/api/fuel/prices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${deviceKey}` },
+        body: JSON.stringify(price),
+      });
+    } catch {
+      // Keep the locally logged price.
+    }
+  }
+
+  async function logAreaAverage(pricePerGallon: number) {
+    const average: FuelAreaAverage = {
+      pricePerGallon,
+      grade: fuelGrade,
+      source: "map",
+      updatedAt: new Date().toISOString(),
+    };
+    setFuelAverage(average);
+    if (!deviceKey) return;
+    try {
+      await fetch("/api/fuel/prices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${deviceKey}` },
+        body: JSON.stringify({ ...average, areaAverage: pricePerGallon }),
+      });
+    } catch {
+      // Keep the locally logged average.
+    }
+  }
+
+  async function logTrip(input: Omit<TripLog, "id">) {
+    const trip = sanitizeTrip({ ...input, id: crypto.randomUUID() });
+    if (!trip) {
+      setStatus("Could not log that trip.");
+      return;
+    }
+    setTrips((current) => [trip, ...current]);
+    setStatus("Trip logged.");
+    if (!deviceKey) return;
+    try {
+      await fetch("/api/trips", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${deviceKey}` },
+        body: JSON.stringify(trip),
+      });
+    } catch {
+      // Local trip log remains available.
+    }
+  }
+
+  function tripFuelCard(
+    destination: { lat: number; lng: number; label?: string } | null,
+    options?: {
+      destinationId?: string;
+      destinationName?: string;
+      knownRoute?: { distanceMeters: number; durationSeconds: number } | null;
+      scope?: Scope;
+      businessTag?: string;
+    },
+  ) {
+    return (
+      <TripFuel
+        origin={tripOrigin()}
+        destination={destination}
+        knownRoute={options?.knownRoute}
+        profile={fuelProfile}
+        pricePerGallon={loggedPrice?.pricePerGallon ?? null}
+        priceLabel={loggedPrice?.label}
+        tripMode={tripMode}
+        onTripMode={setTripMode}
+        onNeedPrice={() => {
+          setSidebarTab("fuel");
+          setSidebarOpen(true);
+        }}
+        destinationId={options?.destinationId}
+        destinationName={options?.destinationName ?? destination?.label}
+        originName={tripOrigin()?.label}
+        defaultScope={options?.scope ?? (scopeFilter === "business" ? "business" : "personal")}
+        defaultBusinessTag={options?.businessTag ?? ""}
+        onLogTrip={(trip) => void logTrip(trip)}
+      />
+    );
+  }
+
   const bearingLabel = `${Math.round(((hud.bearing % 360) + 360) % 360)}°`;
+  const cardOpen = Boolean(
+    activeHit ||
+      selectedPin ||
+      selectedItem ||
+      selectedCalendar ||
+      selectedShop ||
+      selectedDevice ||
+      measureMode ||
+      measurePoints.length > 0,
+  );
 
   return (
-    <div
-      className={`atlas-shell ${sidebarOpen ? "sidebar-open" : ""} ${
-        activeHit || selectedPin || measureMode || measurePoints.length > 0 ? "card-open" : ""
-      }`}
-    >
+    <div className={`atlas-shell ${sidebarOpen ? "sidebar-open" : ""} ${cardOpen ? "card-open" : ""}`}>
       <div ref={mapNodeRef} className="map-canvas" data-testid="map-canvas" />
 
       <header className="top-bar glass">
@@ -651,7 +1807,6 @@ export default function MapApp() {
             <span>Corpus Christi · 3D</span>
           </div>
         </div>
-
         <form
           className="search-wrap"
           onSubmit={(event) => {
@@ -701,7 +1856,6 @@ export default function MapApp() {
           ) : null}
           {searchError ? <p className="search-error">{searchError}</p> : null}
         </form>
-
         <div className="top-actions">
           <button
             type="button"
@@ -710,6 +1864,7 @@ export default function MapApp() {
             onClick={() => {
               setDropPinMode((value) => !value);
               setMeasureMode(false);
+              setMapClickMode(dropPinMode ? "none" : "pin");
             }}
           >
             Drop Pin
@@ -721,104 +1876,408 @@ export default function MapApp() {
             onClick={() => {
               setMeasureMode((value) => !value);
               setDropPinMode(false);
+              setMapClickMode(measureMode ? "none" : "measure");
             }}
           >
             Measure
           </button>
+          <button
+            type="button"
+            className={liveEnabled ? "active" : ""}
+            data-testid="live-gps"
+            onClick={() => {
+              setLiveEnabled((value) => {
+                if (value) {
+                  setLiveFix(null);
+                  return false;
+                }
+                if (!navigator.geolocation) {
+                  setStatus("Geolocation is not available in this browser.");
+                  return false;
+                }
+                return true;
+              });
+            }}
+          >
+            {liveEnabled ? "My Location On" : "My Location"}
+          </button>
           <button type="button" onClick={() => setSidebarOpen((value) => !value)}>
-            {sidebarOpen ? "Hide Pins" : "Pins"}
+            {sidebarOpen ? "Hide Tools" : "Tools"}
           </button>
         </div>
+        <ScopeToggle value={scopeFilter} onChange={setScopeFilter} testId="top-scope-toggle" />
       </header>
 
       <aside className={`sidebar glass ${sidebarOpen ? "open" : ""}`} data-testid="pin-sidebar">
         <div className="sidebar-head">
           <div>
-            <p className="eyebrow">Saved places</p>
-            <h2>Pins & notes</h2>
+            <p className="eyebrow">Street Atlas</p>
+            <h2>{sidebarTab === "pins" ? "Pins & notes" : sidebarTab[0].toUpperCase() + sidebarTab.slice(1)}</h2>
           </div>
-          <span>{filteredPins.length}</span>
+          <span>{sidebarTab === "pins" ? filteredPins.length : visibleItems.length}</span>
         </div>
-
-        <input
-          className="sidebar-search"
-          data-testid="pin-filter"
-          value={pinFilter}
-          onChange={(event) => setPinFilter(event.target.value)}
-          placeholder="Filter pins"
+        <SidebarTabs
+          tab={sidebarTab}
+          onTab={(tab) => {
+            setSidebarTab(tab);
+            setSidebarOpen(true);
+          }}
         />
-
-        <div className="chip-row">
-          {(["All", ...PIN_CATEGORIES] as const).map((category) => (
-            <button
-              key={category}
-              type="button"
-              className={categoryFilter === category ? "chip active" : "chip"}
-              onClick={() => setCategoryFilter(category)}
-            >
-              {category}
-            </button>
-          ))}
-        </div>
-
-        <div className="pin-list" data-testid="pin-list">
-          {filteredPins.map((pin) => (
-            <article
-              key={pin.id}
-              className={selectedPinId === pin.id ? "pin-card selected" : "pin-card"}
-            >
-              <button type="button" className="pin-main" onClick={() => flyToPin(pin)}>
-                <i style={{ background: CATEGORY_COLORS[pin.category] }} />
-                <div>
-                  <strong>{pin.title}</strong>
-                  <span>
-                    {pin.category}
-                    {pin.address ? ` · ${pin.address}` : ""}
-                  </span>
-                </div>
-              </button>
-              <div className="pin-actions">
-                <button type="button" onClick={() => editPin(pin)}>
-                  Edit
-                </button>
-                <button type="button" onClick={() => deletePin(pin.id)}>
-                  Delete
-                </button>
-              </div>
-            </article>
-          ))}
-          {filteredPins.length === 0 ? (
-            <p className="empty-copy">No pins match this filter.</p>
-          ) : null}
-        </div>
-
-        <div className="sidebar-tools">
-          <button type="button" onClick={exportJson}>
-            Export JSON
-          </button>
-          <button type="button" onClick={exportCsv}>
-            Export CSV
-          </button>
-          <button type="button" onClick={() => fileInputRef.current?.click()}>
-            Import
-          </button>
-          {demoCount > 0 ? (
-            <button type="button" data-testid="clear-demo" onClick={clearDemoPins}>
-              Clear Demo Pins
-            </button>
-          ) : null}
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".json,.csv,application/json,text/csv"
-            hidden
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              if (file) void importFile(file);
-              event.target.value = "";
+        {sidebarTab !== "pins" && sidebarTab !== "route" && sidebarTab !== "shops" ? (
+          <StatusFilters
+            statusFilter={statusFilter}
+            agentFilter={agentFilter}
+            agents={agents}
+            onStatus={setStatusFilter}
+            onAgent={setAgentFilter}
+          />
+        ) : null}
+        {sidebarTab === "pins" ? (
+          <PinsPanel
+            pinFilter={pinFilter}
+            categoryFilter={categoryFilter}
+            filteredPins={filteredPins}
+            selectedPinId={selectedPinId}
+            demoCount={demoCount}
+            onFilter={setPinFilter}
+            onCategory={setCategoryFilter}
+            onFly={flyToPin}
+            onEdit={editPin}
+            onDelete={deletePin}
+            onExportJson={() => downloadText("street-atlas-pins.json", JSON.stringify(pins, null, 2), "application/json")}
+            onExportCsv={() => downloadText("street-atlas-pins.csv", pinsToCsv(pins), "text/csv")}
+            onImport={() => fileInputRef.current?.click()}
+            onClearDemo={clearDemoPins}
+          />
+        ) : null}
+        {sidebarTab === "route" ? (
+          <RoutePanel
+            from={routeFrom}
+            to={routeTo}
+            mode={routeMode}
+            picks={placePicks}
+            result={routeResult}
+            error={routeError}
+            loading={routeLoading}
+            stepsOpen={stepsOpen}
+            onFrom={setRouteFrom}
+            onTo={setRouteTo}
+            onMode={setRouteMode}
+            onPickFrom={() => {
+              setMapClickMode("route-from");
+              setStatus("Click the map to set the start.");
+            }}
+            onPickTo={() => {
+              setMapClickMode("route-to");
+              setStatus("Click the map to set the destination.");
+            }}
+            onUseFrom={() => readBrowserLocation(setRouteFrom)}
+            onUseTo={() => readBrowserLocation(setRouteTo)}
+            onSwap={() => {
+              setRouteFrom(routeTo);
+              setRouteTo(routeFrom);
+            }}
+            onRoute={() => void getRoute()}
+            onClear={clearRoute}
+            onToggleSteps={() => setStepsOpen((value) => !value)}
+            fuel={
+              routeResult && routeResult.mode === "driving"
+                ? tripFuelCard(routeTo, {
+                    destinationName: routeTo?.label,
+                    knownRoute: {
+                      distanceMeters: routeResult.distanceMeters,
+                      durationSeconds: routeResult.durationSeconds,
+                    },
+                  })
+                : routeTo
+                  ? tripFuelCard(routeTo, { destinationName: routeTo.label })
+                  : null
+            }
+            tripTotal={
+              <TripTotal
+                stops={plannedStops}
+                origin={tripOrigin()}
+                profile={fuelProfile}
+                pricePerGallon={loggedPrice?.pricePerGallon ?? null}
+                tripMode={tripMode}
+                onTripMode={setTripMode}
+                onNeedPrice={() => {
+                  setSidebarTab("fuel");
+                  setSidebarOpen(true);
+                }}
+              />
+            }
+          />
+        ) : null}
+        {sidebarTab === "calendar" ? (
+          <CalendarPanel
+            events={visibleCalendar}
+            draft={calendarDraft}
+            onDraft={setCalendarDraft}
+            onSave={() => void saveCalendarEvent()}
+            onScope={(id, scope, businessTag) =>
+              setCalendarEvents((current) =>
+                current.map((event) =>
+                  event.id === id
+                    ? {
+                        ...event,
+                        scope,
+                        businessTag: scope === "business" ? businessTag : "",
+                        updatedAt: new Date().toISOString(),
+                      }
+                    : event,
+                ),
+              )
+            }
+            onFly={(event) => {
+              setSelectedCalendarId(event.id);
+              setSelectedPinId(null);
+              setSelectedItemId(null);
+              setSelectedShopId(null);
+              if (event.lat != null && event.lng != null) flyToStreet(event.lat, event.lng);
+            }}
+            onDirections={(event) => {
+              if (event.lat != null && event.lng != null) {
+                directionsHere({ label: event.title, lat: event.lat, lng: event.lng });
+              }
+            }}
+            onComplete={(id) =>
+              setCalendarEvents((current) =>
+                current.map((event) =>
+                  event.id === id
+                    ? { ...event, completed: !event.completed, updatedAt: new Date().toISOString() }
+                    : event,
+                ),
+              )
+            }
+            onDelete={(id) => setCalendarEvents((current) => current.filter((event) => event.id !== id))}
+            onImportIcs={(file) => void importIcs(file)}
+            onExport={() =>
+              downloadText("street-atlas-calendar.json", JSON.stringify(calendarEvents, null, 2), "application/json")
+            }
+            onImportJson={(file) => {
+              void file.text().then((text) => {
+                try {
+                  const imported = sanitizeCalendarEvents(JSON.parse(text) as unknown);
+                  setCalendarEvents((current) => [...imported, ...current]);
+                  setStatus(`Imported ${imported.length} calendar events.`);
+                } catch {
+                  setStatus("Could not read that calendar file.");
+                }
+              });
             }}
           />
-        </div>
+        ) : null}
+        {sidebarTab === "shops" ? (
+          <ShopsPanel
+            preset={shopPreset}
+            keyword={shopKeyword}
+            notes={shopNotes}
+            radius={shopRadius}
+            filter={shopFilter}
+            shops={visibleShops}
+            checked={checkedShops}
+            loading={shopLoading}
+            error={shopError}
+            onPreset={setShopPreset}
+            onKeyword={setShopKeyword}
+            onNotes={setShopNotes}
+            onRadius={setShopRadius}
+            onFilter={setShopFilter}
+            onSearch={() => void searchShops()}
+            onFly={(shop) => {
+              setSelectedShopId(shop.id);
+              setSelectedPinId(null);
+              setSelectedItemId(null);
+              setSelectedCalendarId(null);
+              flyToStreet(shop.lat, shop.lng);
+            }}
+            onDirections={(shop) => directionsHere({ label: shop.name, lat: shop.lat, lng: shop.lng })}
+            onToggleChecked={toggleShopChecked}
+            onCheckedNotes={(id, notes) =>
+              setCheckedShops((current) => current.map((shop) => (shop.id === id ? { ...shop, notes } : shop)))
+            }
+          />
+        ) : null}
+        {sidebarTab === "circle" ? (
+          <CirclePanel
+            name={circleName}
+            need={circleNeed}
+            dueDate={circleDue}
+            notes={circleNotes}
+            scope={circleScope}
+            businessTag={circleBusinessTag}
+            place={circlePlace}
+            picks={placePicks}
+            items={visibleItems.filter((item) => item.type === "inner_circle")}
+            message={circleMessage}
+            onName={setCircleName}
+            onNeed={setCircleNeed}
+            onDue={setCircleDue}
+            onNotes={setCircleNotes}
+            onScope={setCircleScope}
+            onBusinessTag={setCircleBusinessTag}
+            onPlace={setCirclePlace}
+            onPickMap={() => {
+              setMapClickMode("circle");
+              setStatus("Click the map to set the request location.");
+            }}
+            onUseLocation={() => readBrowserLocation(setCirclePlace)}
+            onSubmit={() => void submitCircleRequest()}
+            onFly={flyToItem}
+            onDirections={(item) => {
+              if (item.lat != null && item.lng != null) {
+                directionsHere({ label: item.title, lat: item.lat, lng: item.lng });
+              }
+            }}
+            onDone={(item) => void updateItemStatus(item, "done", item.statusReason)}
+          />
+        ) : null}
+        {sidebarTab === "agent" ? (
+          <AgentPanel
+            items={visibleItems.filter((item) => item.type !== "inner_circle")}
+            title={agentTitle}
+            agent={agentName}
+            reason={agentReason}
+            scope={agentScope}
+            businessTag={agentBusinessTag}
+            place={agentPlace}
+            picks={placePicks}
+            copied={apiCopied}
+            onTitle={setAgentTitle}
+            onAgent={setAgentName}
+            onReason={setAgentReason}
+            onScope={setAgentScope}
+            onBusinessTag={setAgentBusinessTag}
+            onPlace={setAgentPlace}
+            onPickMap={() => {
+              setMapClickMode("agent");
+              setStatus("Click the map to set the checked place.");
+            }}
+            onUseLocation={() => readBrowserLocation(setAgentPlace)}
+            onAdd={() => void addAgentPlace()}
+            onCopy={() => void copyApiInfo()}
+            onFly={flyToItem}
+            onDirections={(item) => {
+              if (item.lat != null && item.lng != null) {
+                directionsHere({ label: item.title, lat: item.lat, lng: item.lng });
+              }
+            }}
+            onDone={(item) => void updateItemStatus(item, "done", item.statusReason)}
+            onStatus={(item, nextStatus, reason) => void updateItemStatus(item, nextStatus, reason)}
+          />
+        ) : null}
+        {sidebarTab === "nearby" ? (
+          <NearbyPanel
+            live={Boolean(liveFix || nearbyOrigin)}
+            places={nearbyPlaces}
+            onFly={(place) => flyToStreet(place.lat, place.lng)}
+            onDirectionsFromHere={(place) => {
+              const origin = nearbyOrigin ?? liveFix;
+              if (origin) setRouteFrom({ label: "My live location", lat: origin.lat, lng: origin.lng });
+              directionsHere({ label: place.title, lat: place.lat, lng: place.lng }, true);
+              void getRoute(
+                origin ? { label: "My live location", lat: origin.lat, lng: origin.lng } : routeFrom,
+                { label: place.title, lat: place.lat, lng: place.lng },
+              );
+            }}
+          />
+        ) : null}
+        {sidebarTab === "fuel" ? (
+          <>
+            <FuelPanel
+              profile={fuelProfile}
+              prices={fuelPrices}
+              areaAverage={fuelAverage}
+              stations={fuelStations}
+              grade={fuelGrade}
+              radius={fuelRadius}
+              rangeRing={fuelRangeRing}
+              loading={fuelLoading}
+              error={fuelError}
+              keyInput={deviceKeyInput}
+              originLabel={liveFix ? "your live location" : "the current map origin"}
+              onProfile={(profile) => void persistFuelProfile(profile)}
+              onGrade={(grade) => {
+                setFuelGrade(grade);
+                void persistFuelProfile({ ...fuelProfile, fuelGrade: grade, updatedAt: new Date().toISOString() });
+              }}
+              onRadius={setFuelRadius}
+              onRangeRing={setFuelRangeRing}
+              onSearch={() => void searchFuelStations()}
+              onKeyInput={setDeviceKeyInput}
+              onSaveKey={() => {
+                window.sessionStorage.setItem(DEVICE_KEY_STORAGE, deviceKeyInput.trim());
+                setDeviceKey(deviceKeyInput.trim());
+              }}
+              onStationPrice={(station, price) => void logStationPrice(station, price)}
+              onAreaAverage={(price) => void logAreaAverage(price)}
+              onFly={(station) => flyToStreet(station.lat, station.lng)}
+              onDirections={(station) => directionsHere({ label: station.name, lat: station.lat, lng: station.lng })}
+            />
+            <FuelAnalytics
+              trips={trips}
+              scopeFilter={scopeFilter}
+              defaultScope={scopeFilter === "business" ? "business" : "personal"}
+              defaultBusinessTag=""
+              onLog={(trip) => void logTrip(trip)}
+            />
+            <TripTotal
+              stops={plannedStops}
+              origin={tripOrigin()}
+              profile={fuelProfile}
+              pricePerGallon={loggedPrice?.pricePerGallon ?? null}
+              tripMode={tripMode}
+              onTripMode={setTripMode}
+              onNeedPrice={() => setSidebarTab("fuel")}
+            />
+          </>
+        ) : null}
+        {sidebarTab === "devices" ? (
+          <DevicePanel
+            origin={typeof window === "undefined" ? "" : window.location.origin}
+            keyInput={deviceKeyInput}
+            devices={devices}
+            error={deviceError}
+            selectedId={selectedDeviceId}
+            onKeyInput={setDeviceKeyInput}
+            onSaveKey={() => {
+              window.sessionStorage.setItem(DEVICE_KEY_STORAGE, deviceKeyInput.trim());
+              setDeviceKey(deviceKeyInput.trim());
+            }}
+            onSelect={(device) => {
+              setSelectedDeviceId(device.deviceId);
+              flyToStreet(device.lat, device.lng);
+            }}
+            onDirectionsTo={(device) => directionsHere({ label: device.name, lat: device.lat, lng: device.lng })}
+            onDirectionsFrom={(device) => {
+              setRouteFrom({ label: device.name, lat: device.lat, lng: device.lng });
+              setSidebarTab("route");
+              setSidebarOpen(true);
+            }}
+            onNearby={(device) => {
+              setNearbyOrigin({
+                lat: device.lat,
+                lng: device.lng,
+                accuracy: device.accuracy ?? 25,
+                heading: device.heading,
+                speed: device.speed,
+              });
+              setSidebarTab("nearby");
+            }}
+          />
+        ) : null}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".json,.csv,application/json,text/csv"
+          hidden
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            if (file) void importFile(file);
+            event.target.value = "";
+          }}
+        />
       </aside>
 
       <div className="layer-picker glass" data-testid="layer-picker">
@@ -874,21 +2333,13 @@ export default function MapApp() {
         <div className="measure-card glass" data-testid="measure-card">
           <p className="eyebrow">Distance</p>
           <strong>
-            {measureSummary.total.miles} mi · {measureSummary.total.feet} ft ·{" "}
-            {measureSummary.total.kilometers} km
+            {measureSummary.total.miles} mi · {measureSummary.total.feet} ft · {measureSummary.total.kilometers} km
           </strong>
           <span>
             Last segment {measureSummary.segment.miles} mi / {measureSummary.segment.feet} ft /{" "}
             {measureSummary.segment.kilometers} km
           </span>
-          <span>
-            {measurePoints.length} point{measurePoints.length === 1 ? "" : "s"} · click the map to add
-          </span>
-          <button
-            type="button"
-            data-testid="measure-clear"
-            onClick={() => setMeasurePoints([])}
-          >
+          <button type="button" data-testid="measure-clear" onClick={() => setMeasurePoints([])}>
             Clear
           </button>
         </div>
@@ -899,9 +2350,6 @@ export default function MapApp() {
           <p className="eyebrow">Search result</p>
           <h3>{activeHit.name}</h3>
           <p>{activeHit.label}</p>
-          <p className="mono">
-            {formatCoord(activeHit.lat, 6)}, {formatCoord(activeHit.lng, 6)}
-          </p>
           <div className="card-actions">
             <button
               type="button"
@@ -916,31 +2364,310 @@ export default function MapApp() {
             >
               Save as Pin
             </button>
+            <button
+              type="button"
+              onClick={() => directionsHere({ label: activeHit.name, lat: activeHit.lat, lng: activeHit.lng })}
+            >
+              Directions Here
+            </button>
             <button type="button" onClick={() => setActiveHit(null)}>
+              Close
+            </button>
+          </div>
+          {tripFuelCard(activeHit, { destinationName: activeHit.name })}
+        </div>
+      ) : null}
+
+      {selectedPin && !draft ? (
+        <div className="result-card glass detail-wide" data-testid="pin-detail">
+          <p className="eyebrow">{selectedPin.category}</p>
+          <h3>{selectedPin.title}</h3>
+          <p>{selectedPin.address || `${formatCoord(selectedPin.lat)}, ${formatCoord(selectedPin.lng)}`}</p>
+          {selectedPin.notes ? <p>{selectedPin.notes}</p> : null}
+          <ScopeBadge scope={selectedPin.scope} businessTag={selectedPin.businessTag} />
+          {tripFuelCard(
+            { lat: selectedPin.lat, lng: selectedPin.lng, label: selectedPin.title },
+            {
+              destinationId: selectedPin.id,
+              destinationName: selectedPin.title,
+              scope: selectedPin.scope,
+              businessTag: selectedPin.businessTag,
+            },
+          )}
+          <ShoppingGrid
+            items={selectedPin.shoppingItems ?? []}
+            scopeFilter={scopeFilter}
+            onScopeFilter={setScopeFilter}
+            onChange={(shoppingItems, nextStatus) =>
+              setPins((current) =>
+                current.map((pin) =>
+                  pin.id === selectedPin.id
+                    ? { ...pin, shoppingItems, status: nextStatus, updatedAt: new Date().toISOString() }
+                    : pin,
+                ),
+              )
+            }
+          />
+          <div className="card-actions">
+            <button type="button" onClick={() => editPin(selectedPin)}>
+              Edit
+            </button>
+            <button
+              type="button"
+              onClick={() => directionsHere({ label: selectedPin.title, lat: selectedPin.lat, lng: selectedPin.lng })}
+            >
+              Directions Here
+            </button>
+            <button type="button" onClick={() => setSelectedPinId(null)}>
               Close
             </button>
           </div>
         </div>
       ) : null}
 
-      {selectedPin && !draft ? (
-        <div className="result-card glass" data-testid="pin-detail">
-          <p className="eyebrow">{selectedPin.category}</p>
-          <h3>{selectedPin.title}</h3>
-          <p>{selectedPin.address || `${formatCoord(selectedPin.lat)}, ${formatCoord(selectedPin.lng)}`}</p>
-          {selectedPin.tags.length > 0 ? <p>{selectedPin.tags.join(" · ")}</p> : null}
-          {selectedPin.notes ? <p>{selectedPin.notes}</p> : null}
+      {selectedItem && !draft ? (
+        <div className="result-card glass detail-wide" data-testid="item-detail">
+          <p className="eyebrow">{selectedItem.type.replace("_", " ")}</p>
+          <h3>{selectedItem.title}</h3>
+          <p>{selectedItem.statusReason || selectedItem.itemsToGetOrDo || selectedItem.address}</p>
+          {selectedItem.requestedBy ? <p>Requested by {selectedItem.requestedBy}</p> : null}
+          {selectedItem.addedByAgent ? (
+            <p>
+              {selectedItem.addedByAgent} · {formatWhen(selectedItem.updatedAt)}
+            </p>
+          ) : null}
+          <ScopeBadge scope={selectedItem.scope} businessTag={selectedItem.businessTag} />
+          {selectedItem.lat != null && selectedItem.lng != null
+            ? tripFuelCard(
+                { lat: selectedItem.lat, lng: selectedItem.lng, label: selectedItem.title },
+                {
+                  destinationId: selectedItem.id,
+                  destinationName: selectedItem.title,
+                  scope: selectedItem.scope,
+                  businessTag: selectedItem.businessTag,
+                },
+              )
+            : null}
+          <ShoppingGrid
+            items={selectedItem.shoppingItems ?? []}
+            scopeFilter={scopeFilter}
+            onScopeFilter={setScopeFilter}
+            onChange={(shoppingItems, nextStatus) =>
+              void persistItem(
+                {
+                  ...selectedItem,
+                  shoppingItems,
+                  status: nextStatus,
+                  updatedAt: new Date().toISOString(),
+                },
+                "PATCH",
+              )
+            }
+          />
           <div className="card-actions">
-            <button type="button" onClick={() => editPin(selectedPin)}>
-              Edit
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedItem.lat != null && selectedItem.lng != null) {
+                  directionsHere({ label: selectedItem.title, lat: selectedItem.lat, lng: selectedItem.lng });
+                }
+              }}
+            >
+              Directions Here
             </button>
-            <button type="button" onClick={() => deletePin(selectedPin.id)}>
-              Delete
+            <button type="button" onClick={() => void updateItemStatus(selectedItem, "done", selectedItem.statusReason)}>
+              Mark Done
             </button>
-            <button type="button" onClick={() => setSelectedPinId(null)}>
+            <button type="button" onClick={() => setSelectedItemId(null)}>
               Close
             </button>
           </div>
+        </div>
+      ) : null}
+
+      {selectedCalendar && !draft ? (
+        <div className="result-card glass detail-wide" data-testid="calendar-detail">
+          <p className="eyebrow">Appointment</p>
+          <h3>{selectedCalendar.title}</h3>
+          <p>{selectedCalendar.location || selectedCalendar.address}</p>
+          <ScopeBadge scope={selectedCalendar.scope} businessTag={selectedCalendar.businessTag} />
+          <ScopeFields
+            scope={selectedCalendar.scope}
+            businessTag={selectedCalendar.businessTag}
+            onScope={(scope) =>
+              setCalendarEvents((current) =>
+                current.map((event) =>
+                  event.id === selectedCalendar.id
+                    ? { ...event, scope, businessTag: scope === "business" ? event.businessTag : "", updatedAt: new Date().toISOString() }
+                    : event,
+                ),
+              )
+            }
+            onBusinessTag={(businessTag) =>
+              setCalendarEvents((current) =>
+                current.map((event) =>
+                  event.id === selectedCalendar.id ? { ...event, businessTag, updatedAt: new Date().toISOString() } : event,
+                ),
+              )
+            }
+          />
+          {selectedCalendar.lat != null && selectedCalendar.lng != null
+            ? tripFuelCard(
+                { lat: selectedCalendar.lat, lng: selectedCalendar.lng, label: selectedCalendar.title },
+                {
+                  destinationId: selectedCalendar.id,
+                  destinationName: selectedCalendar.title,
+                  scope: selectedCalendar.scope,
+                  businessTag: selectedCalendar.businessTag,
+                },
+              )
+            : null}
+          <ShoppingGrid
+            items={selectedCalendar.shoppingItems ?? []}
+            scopeFilter={scopeFilter}
+            onScopeFilter={setScopeFilter}
+            onChange={(shoppingItems) =>
+              setCalendarEvents((current) =>
+                current.map((event) =>
+                  event.id === selectedCalendar.id
+                    ? { ...event, shoppingItems, updatedAt: new Date().toISOString() }
+                    : event,
+                ),
+              )
+            }
+          />
+          <div className="card-actions">
+            <button type="button" onClick={() => setSelectedCalendarId(null)}>
+              Close
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {selectedShop && !draft ? (
+        <div className="result-card glass detail-wide" data-testid="shop-detail">
+          <p className="eyebrow">Shop</p>
+          <h3>{selectedShop.name}</h3>
+          <p>{selectedShop.address}</p>
+          <ScopeBadge
+            scope={checkedShops.find((shop) => shop.id === selectedShop.id)?.scope}
+            businessTag={checkedShops.find((shop) => shop.id === selectedShop.id)?.businessTag}
+          />
+          <ScopeFields
+            scope={checkedShops.find((shop) => shop.id === selectedShop.id)?.scope ?? "personal"}
+            businessTag={checkedShops.find((shop) => shop.id === selectedShop.id)?.businessTag ?? ""}
+            onScope={(scope) =>
+              setCheckedShops((current) => {
+                const existing = current.find((shop) => shop.id === selectedShop.id);
+                if (existing) {
+                  return current.map((shop) =>
+                    shop.id === selectedShop.id
+                      ? { ...shop, scope, businessTag: scope === "business" ? shop.businessTag : "" }
+                      : shop,
+                  );
+                }
+                return [{ ...selectedShop, checked: false, notes: "", savedAt: new Date().toISOString(), scope }, ...current];
+              })
+            }
+            onBusinessTag={(businessTag) =>
+              setCheckedShops((current) =>
+                current.map((shop) => (shop.id === selectedShop.id ? { ...shop, businessTag } : shop)),
+              )
+            }
+          />
+          {tripFuelCard(
+            { lat: selectedShop.lat, lng: selectedShop.lng, label: selectedShop.name },
+            {
+              destinationId: selectedShop.id,
+              destinationName: selectedShop.name,
+              scope: checkedShops.find((shop) => shop.id === selectedShop.id)?.scope,
+              businessTag: checkedShops.find((shop) => shop.id === selectedShop.id)?.businessTag,
+            },
+          )}
+          <ShoppingGrid
+            items={checkedShops.find((shop) => shop.id === selectedShop.id)?.shoppingItems ?? []}
+            scopeFilter={scopeFilter}
+            onScopeFilter={setScopeFilter}
+            onChange={(shoppingItems) =>
+              setCheckedShops((current) => {
+                const existing = current.find((shop) => shop.id === selectedShop.id);
+                if (existing) {
+                  return current.map((shop) => (shop.id === selectedShop.id ? { ...shop, shoppingItems } : shop));
+                }
+                return [
+                  {
+                    ...selectedShop,
+                    checked: false,
+                    notes: "",
+                    savedAt: new Date().toISOString(),
+                    shoppingItems,
+                    scope: "personal",
+                  },
+                  ...current,
+                ];
+              })
+            }
+          />
+          <div className="card-actions">
+            <button type="button" onClick={() => setSelectedShopId(null)}>
+              Close
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {selectedDevice ? (
+        <div className="result-card glass" data-testid="device-detail">
+          <p className="eyebrow">Tracked device</p>
+          <h3>{selectedDevice.name}</h3>
+          <p>Last seen {new Date(selectedDevice.lastSeen).toLocaleString()}</p>
+          <p>
+            {selectedDevice.battery != null ? `Battery ${Math.round(selectedDevice.battery)}%` : "Battery unknown"}
+            {selectedDevice.speed != null ? ` · Speed ${selectedDevice.speed.toFixed(1)}` : ""}
+          </p>
+          <div className="card-actions">
+            <button
+              type="button"
+              onClick={() =>
+                directionsHere({ label: selectedDevice.name, lat: selectedDevice.lat, lng: selectedDevice.lng })
+              }
+            >
+              Directions to here
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRouteFrom({ label: selectedDevice.name, lat: selectedDevice.lat, lng: selectedDevice.lng });
+                setSidebarTab("route");
+                setSidebarOpen(true);
+              }}
+            >
+              Directions from here
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setNearbyOrigin({
+                  lat: selectedDevice.lat,
+                  lng: selectedDevice.lng,
+                  accuracy: selectedDevice.accuracy ?? 25,
+                  heading: selectedDevice.heading,
+                  speed: selectedDevice.speed,
+                });
+                setSidebarTab("nearby");
+                setSidebarOpen(true);
+              }}
+            >
+              Nearby pins
+            </button>
+            <button type="button" onClick={() => setSelectedDeviceId(null)}>
+              Close
+            </button>
+          </div>
+          {tripFuelCard(
+            { lat: selectedDevice.lat, lng: selectedDevice.lng, label: selectedDevice.name },
+            { destinationId: selectedDevice.deviceId, destinationName: selectedDevice.name },
+          )}
         </div>
       ) : null}
 
@@ -970,9 +2697,7 @@ export default function MapApp() {
               <select
                 data-testid="pin-category"
                 value={draft.category}
-                onChange={(event) =>
-                  setDraft({ ...draft, category: event.target.value as PinCategory })
-                }
+                onChange={(event) => setDraft({ ...draft, category: event.target.value as PinCategory })}
               >
                 {PIN_CATEGORIES.map((category) => (
                   <option key={category} value={category}>
@@ -1025,6 +2750,13 @@ export default function MapApp() {
                 onChange={(event) => setDraft({ ...draft, notes: event.target.value })}
               />
             </label>
+            <ScopeFields
+              scope={draft.scope}
+              businessTag={draft.businessTag}
+              onScope={(scope) => setDraft({ ...draft, scope })}
+              onBusinessTag={(businessTag) => setDraft({ ...draft, businessTag })}
+              testId="pin-scope"
+            />
             <div className="card-actions">
               <button type="submit" data-testid="pin-save">
                 Save pin
@@ -1044,13 +2776,22 @@ export default function MapApp() {
         <span>Zoom {hud.zoom.toFixed(2)}</span>
         <span>Pitch {hud.pitch.toFixed(1)}°</span>
         <span>Bearing {bearingLabel}</span>
+        {liveFix ? <span>Live ±{Math.round(liveFix.accuracy)} m</span> : null}
         {status ? <span className="hud-status">{status}</span> : null}
       </footer>
 
       {!mapReady && !mapError ? <div className="map-loading">Loading street tiles…</div> : null}
       {mapError ? <div className="map-loading error">{mapError}</div> : null}
+      {fuelState.lowFuel ? (
+        <div className="fuel-banner" data-testid="fuel-banner">
+          Low fuel · {fuelState.tankPercent.toFixed(0)}% · about {fuelState.estimatedMilesLeft.toFixed(0)} mi left
+        </div>
+      ) : null}
       {dropPinMode ? <div className="mode-banner">Drop pin mode · click the map</div> : null}
       {measureMode ? <div className="mode-banner">Measure mode · click two or more points</div> : null}
+      {mapClickMode === "route-from" || mapClickMode === "route-to" || mapClickMode === "circle" || mapClickMode === "agent" ? (
+        <div className="mode-banner">Click the map to set the location</div>
+      ) : null}
     </div>
   );
 }
@@ -1058,27 +2799,20 @@ export default function MapApp() {
 function enhanceStyle(map: MapLibreMap, basemap: BasemapId) {
   if (map.getLayer("building-3d")) return;
   if (map.getLayer("atlas-3d-buildings")) return;
-
   const style = map.getStyle();
   const sources = style?.sources ?? {};
-  const sourceId = "openmaptiles" in sources
-    ? "openmaptiles"
-    : "protomaps" in sources
-      ? "protomaps"
-      : "atlas-buildings";
+  const sourceId = "openmaptiles" in sources ? "openmaptiles" : "protomaps" in sources ? "protomaps" : "atlas-buildings";
   if (sourceId === "atlas-buildings" && !map.getSource("atlas-buildings")) {
     map.addSource("atlas-buildings", {
       type: "vector",
       url: "https://tiles.openfreemap.org/planet",
     });
   }
-
   const sourceLayer = sourceId === "protomaps" ? "buildings" : "building";
   const paint = buildingPaint(basemap);
   const labelLayerId = style?.layers?.find(
     (layer) => layer.type === "symbol" && layer.layout && "text-field" in layer.layout,
   )?.id;
-
   try {
     map.addLayer(
       {
@@ -1118,11 +2852,7 @@ function enhanceStyle(map: MapLibreMap, basemap: BasemapId) {
   }
 }
 
-function syncMeasureGraphics(
-  map: MapLibreMap,
-  points: MeasurePoint[],
-  markersRef: { current: Marker[] },
-) {
+function syncMeasureGraphics(map: MapLibreMap, points: MeasurePoint[], markersRef: { current: Marker[] }) {
   markersRef.current.forEach((marker) => marker.remove());
   markersRef.current = points.map((point, index) => {
     const el = document.createElement("div");
@@ -1130,7 +2860,6 @@ function syncMeasureGraphics(
     el.textContent = String(index + 1);
     return new Marker({ element: el }).setLngLat([point.lng, point.lat]).addTo(map);
   });
-
   const data = {
     type: "FeatureCollection" as const,
     features:
@@ -1147,21 +2876,105 @@ function syncMeasureGraphics(
           ]
         : [],
   };
-
   const source = map.getSource("atlas-measure") as GeoJSONSource | undefined;
-  if (source) {
-    source.setData(data);
-  } else if (map.isStyleLoaded()) {
+  if (source) source.setData(data);
+  else if (map.isStyleLoaded()) {
     map.addSource("atlas-measure", { type: "geojson", data });
     map.addLayer({
       id: "atlas-measure-line",
       type: "line",
       source: "atlas-measure",
-      paint: {
-        "line-color": "#3ee0c5",
-        "line-width": 3,
-        "line-dasharray": [1.2, 1.1],
-      },
+      paint: { "line-color": "#3ee0c5", "line-width": 3, "line-dasharray": [1.2, 1.1] },
     });
+  }
+}
+
+function syncFuelRange(
+  map: MapLibreMap,
+  enabled: boolean,
+  origin: { lat: number; lng: number } | null,
+  miles: number,
+) {
+  const data = {
+    type: "FeatureCollection" as const,
+    features:
+      enabled && origin
+        ? [
+            {
+              type: "Feature" as const,
+              properties: {},
+              geometry: {
+                type: "Polygon" as const,
+                coordinates: [rangeRingCoordinates(origin.lat, origin.lng, miles)],
+              },
+            },
+          ]
+        : [],
+  };
+  const source = map.getSource("atlas-fuel-range") as GeoJSONSource | undefined;
+  if (source) source.setData(data);
+  else if (map.isStyleLoaded()) {
+    map.addSource("atlas-fuel-range", { type: "geojson", data });
+    map.addLayer({
+      id: "atlas-fuel-range-fill",
+      type: "fill",
+      source: "atlas-fuel-range",
+      paint: { "fill-color": "#f0b429", "fill-opacity": 0.12 },
+    });
+    map.addLayer({
+      id: "atlas-fuel-range-line",
+      type: "line",
+      source: "atlas-fuel-range",
+      paint: { "line-color": "#f0b429", "line-width": 2 },
+    });
+  }
+}
+
+function syncRouteGraphics(map: MapLibreMap, coordinates: [number, number][]) {
+  const data = {
+    type: "FeatureCollection" as const,
+    features:
+      coordinates.length >= 2
+        ? [
+            {
+              type: "Feature" as const,
+              properties: {},
+              geometry: { type: "LineString" as const, coordinates },
+            },
+          ]
+        : [],
+  };
+  const source = map.getSource("atlas-route") as GeoJSONSource | undefined;
+  if (source) source.setData(data);
+  else if (map.isStyleLoaded()) {
+    map.addSource("atlas-route", { type: "geojson", data });
+    map.addLayer({
+      id: "atlas-route-line",
+      type: "line",
+      source: "atlas-route",
+      paint: { "line-color": "#4ea1ff", "line-width": 5, "line-opacity": 0.9 },
+    });
+  }
+}
+
+function updateLiveRing(map: MapLibreMap, marker: Marker | null, fix: LiveFix | null) {
+  if (!marker || !fix) return;
+  const element = marker.getElement();
+  const ring = element.querySelector(".live-accuracy") as HTMLElement | null;
+  const heading = element.querySelector(".live-heading") as HTMLElement | null;
+  if (ring) {
+    const meters = Math.max(8, fix.accuracy);
+    const center = map.project([fix.lng, fix.lat]);
+    const edge = map.project([
+      fix.lng + meters / (111320 * Math.cos((fix.lat * Math.PI) / 180)),
+      fix.lat,
+    ]);
+    const size = Math.max(18, Math.abs(edge.x - center.x) * 2);
+    ring.style.width = `${size}px`;
+    ring.style.height = `${size}px`;
+  }
+  if (heading) {
+    heading.style.opacity = fix.heading == null ? "0" : "1";
+    heading.style.transform = `rotate(${fix.heading ?? 0}deg)`;
   }
 }
