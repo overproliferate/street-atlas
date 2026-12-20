@@ -24,7 +24,7 @@ Pins, calendar events, shop checks, and local trip logs stay in this browser's `
 
 ## Item API
 
-Agent writes use `STREET_ATLAS_API_KEY` with `Authorization: Bearer <token>` or `X-API-Key`.
+The signed-in map can read and update shared items. Agent reads and writes use `STREET_ATLAS_API_KEY` with `Authorization: Bearer <token>` or `X-API-Key`.
 
 - `GET /api/items`
 - `POST /api/items`

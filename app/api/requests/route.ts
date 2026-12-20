@@ -1,3 +1,4 @@
+import { requireViewerOrApiKey } from "@/lib/api-auth";
 import { insertItem, newItemId } from "@/lib/item-store";
 import { sanitizeItemInput, type AtlasItem } from "@/lib/items";
 import { sanitizeShoppingItems } from "@/lib/shopping";
@@ -21,6 +22,8 @@ function allow(key: string): boolean {
 }
 
 export async function POST(request: Request) {
+  const denied = await requireViewerOrApiKey(request);
+  if (denied) return denied;
   if (!allow(clientKey(request))) {
     return Response.json({ error: "Too many requests. Try again later." }, { status: 429 });
   }

@@ -1,8 +1,11 @@
+import { requireViewerOrApiKey } from "@/lib/api-auth";
 import { allowRequest, clientKey } from "@/lib/rate-limit";
 import { defaultStatus, insertItem, listItems, newItemId } from "@/lib/item-store";
 import { sanitizeItemInput, type AtlasItem } from "@/lib/items";
 
 export async function POST(request: Request) {
+  const denied = await requireViewerOrApiKey(request);
+  if (denied) return denied;
   if (!allowRequest(`board:${clientKey(request)}`, 40, 60 * 60 * 1000)) {
     return Response.json({ error: "Too many map updates. Try again later." }, { status: 429 });
   }

@@ -1,9 +1,11 @@
-import { requireApiKey } from "@/lib/api-auth";
+import { requireApiKey, requireViewerOrApiKey } from "@/lib/api-auth";
 import { defaultStatus, insertItem, listItems, newItemId } from "@/lib/item-store";
 import { ITEM_SCHEMA, sanitizeItemInput, type AtlasItem } from "@/lib/items";
 import { allowRequest, clientKey } from "@/lib/rate-limit";
 
-export async function GET() {
+export async function GET(request: Request) {
+  const denied = await requireViewerOrApiKey(request);
+  if (denied) return denied;
   try {
     const items = await listItems();
     return Response.json(

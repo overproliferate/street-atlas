@@ -1,8 +1,11 @@
+import { requireViewerOrApiKey } from "@/lib/api-auth";
 import { allowRequest, clientKey } from "@/lib/rate-limit";
 import { deleteItem, getItem, updateItem } from "@/lib/item-store";
 import { sanitizeItemInput } from "@/lib/items";
 
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
+  const denied = await requireViewerOrApiKey(request);
+  if (denied) return denied;
   if (!allowRequest(`board:${clientKey(request)}`, 40, 60 * 60 * 1000)) {
     return Response.json({ error: "Too many map updates. Try again later." }, { status: 429 });
   }
@@ -26,6 +29,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 }
 
 export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
+  const denied = await requireViewerOrApiKey(request);
+  if (denied) return denied;
   if (!allowRequest(`board:${clientKey(request)}`, 40, 60 * 60 * 1000)) {
     return Response.json({ error: "Too many map updates. Try again later." }, { status: 429 });
   }

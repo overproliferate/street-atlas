@@ -1,3 +1,4 @@
+import { requireViewerOrApiKey } from "@/lib/api-auth";
 import { allowRequest, clientKey } from "@/lib/rate-limit";
 import { toggleShoppingItem } from "@/lib/item-store";
 import { isShoppingStatus } from "@/lib/shopping";
@@ -6,6 +7,8 @@ export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string; itemId: string }> },
 ) {
+  const denied = await requireViewerOrApiKey(request);
+  if (denied) return denied;
   if (!allowRequest(`board:${clientKey(request)}`, 40, 60 * 60 * 1000)) {
     return Response.json({ error: "Too many map updates. Try again later." }, { status: 429 });
   }

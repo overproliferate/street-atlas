@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { requireIdentity } from "../cursor/identity";
 
 export function readRequestKey(request: Request, allowQuery = false): string {
   const header = request.headers.get("authorization") ?? "";
@@ -23,5 +24,12 @@ export function requireApiKey(request: Request, options?: { allowQuery?: boolean
   if (left.length !== right.length || !timingSafeEqual(left, right)) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
+  return null;
+}
+
+export async function requireViewerOrApiKey(request: Request): Promise<Response | null> {
+  if (readRequestKey(request)) return requireApiKey(request);
+  const identity = await requireIdentity(request);
+  if (identity instanceof Response) return identity;
   return null;
 }
