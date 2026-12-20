@@ -55,8 +55,9 @@ export function bulkMeatKind(text: string): BulkMeat | null {
 }
 
 export function suggestedBulkMeat(state: EbtState): BulkMeat {
-  if (/chicken/i.test(state.mealPrep)) return "chicken";
   if (state.lastBulkBuy === "beef") return "chicken";
+  if (state.lastBulkBuy === "chicken") return "beef";
+  if (/chicken/i.test(state.mealPrep)) return "chicken";
   return "beef";
 }
 
@@ -71,12 +72,21 @@ export function paceBulkBuy(input: {
   if (!isSamsClub(input.shopName) || isFuelStop(input.shopName, input.notes ?? "")) {
     return { suggested: false, meat: null, message: "" };
   }
-  const meat = bulkMeatKind(`${input.notes ?? ""} ${input.mealPrep}`) ?? suggestedBulkMeat({
-    balance: input.balance,
-    lastBulkBuy: input.lastBulkBuy,
-    mealPrep: input.mealPrep,
-    estimatedCost: input.estimatedCost ?? null,
-  });
+  const meat =
+    input.lastBulkBuy != null
+      ? suggestedBulkMeat({
+          balance: input.balance,
+          lastBulkBuy: input.lastBulkBuy,
+          mealPrep: input.mealPrep,
+          estimatedCost: input.estimatedCost ?? null,
+        })
+      : (bulkMeatKind(`${input.notes ?? ""} ${input.mealPrep}`) ??
+        suggestedBulkMeat({
+          balance: input.balance,
+          lastBulkBuy: input.lastBulkBuy,
+          mealPrep: input.mealPrep,
+          estimatedCost: input.estimatedCost ?? null,
+        }));
   const other = meat === "beef" ? "chicken" : "beef";
   const split = `Split bulk buys across months: bulk ${meat} this month, bulk ${other} next month.`;
   if (input.balance == null) {

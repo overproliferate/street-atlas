@@ -14,10 +14,11 @@ import {
 } from "../lib/fuel";
 import { applyTankDeduction, decideMileage, gallonsForMiles } from "../lib/mileage";
 import { parseOwnTracksPayload } from "../lib/owntracks";
-import { paceBulkBuy } from "../lib/ebt";
+import { paceBulkBuy, suggestedBulkMeat } from "../lib/ebt";
 import { applyHebYogurtSeed, isGreekYogurt } from "../lib/heb-seed";
 import { nextSpokenStepIndex } from "../lib/navigation";
 import { DEMO_PINS } from "../lib/pins";
+import { findCheckedShop, shopsMatch } from "../lib/shops";
 import { clientKey, hashSecret, parseForwardedHops, peerIp } from "../lib/rate-limit";
 
 test("query-string API keys are ignored", () => {
@@ -194,6 +195,23 @@ test("Premium area average ignores Regular prices and destination cost uses acti
   assert.equal(formatGasGlance(2.14), "~$2.14 gas");
 });
 
+test("checked shops still match after a search returns a new place id", () => {
+  const saved = {
+    id: "nominatim-314473990",
+    name: "Sam's Club",
+    lat: 27.7061,
+    lng: -97.4012,
+  };
+  const nextSearch = {
+    id: "nominatim-315334861",
+    name: "Sam's Club",
+    lat: 27.70612,
+    lng: -97.40118,
+  };
+  assert.equal(shopsMatch(saved, nextSearch), true);
+  assert.equal(findCheckedShop([saved], nextSearch)?.id, "nominatim-314473990");
+});
+
 test("H-E-B Greek yogurt is seeded as already gotten", () => {
   const pins = applyHebYogurtSeed(DEMO_PINS);
   const heb = pins.find((pin) => /h-?e-?b/i.test(pin.title));
@@ -223,6 +241,20 @@ test("Sam's Club bulk meat pacing splits buys against the EBT balance", () => {
     mealPrep: "pot roast",
   });
   assert.equal(fuelStop.message, "");
+  assert.equal(
+    suggestedBulkMeat({ balance: 180, lastBulkBuy: "beef", mealPrep: "pot roast", estimatedCost: 90 }),
+    "chicken",
+  );
+  const nextMonth = paceBulkBuy({
+    shopName: "Sam's Club",
+    notes: "wholesale",
+    balance: 180,
+    estimatedCost: 40,
+    lastBulkBuy: "beef",
+    mealPrep: "pot roast",
+  });
+  assert.equal(nextMonth.meat, "chicken");
+  assert.match(nextMonth.message, /bulk chicken this month, bulk beef next month/i);
 });
 
 test("spoken navigation advances when GPS reaches the next maneuver", () => {

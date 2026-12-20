@@ -8,7 +8,7 @@ Interactive 3D / street-level map for public places, routes, calendar stops, sho
 - Free basemaps: OpenFreeMap Liberty, Esri satellite, OpenFreeMap Dark, Carto Voyager
 - Search by public address or `lat, lng`
 - Local pins with categories, notes, filters, and CSV/JSON import-export
-- Driving and walking routes through the public OSRM service, with spoken turn-by-turn, a Voice On/Off toggle, Repeat instruction, and screen wake lock
+- Driving and walking routes through the public OpenStreetMap OSRM car and foot routers, with spoken turn-by-turn, a Voice On/Off toggle, Repeat instruction, and screen wake lock
 - Shop Finder EBT / Texas Benefits balance and Sam's Club bulk-meat pacing against meal prep
 - Browser-local calendar events and `.ics` import, with Personal / Business scope
 - Shop Finder with a Checked toggle

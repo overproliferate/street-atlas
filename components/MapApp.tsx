@@ -88,7 +88,7 @@ import {
   speakInstruction,
   stopSpeaking,
 } from "@/lib/navigation";
-import { loadEbtState, saveEbtState } from "@/lib/ebt";
+import { isFuelStop, isSamsClub, loadEbtState, saveEbtState, suggestedBulkMeat } from "@/lib/ebt";
 import { markGreekYogurtGotten } from "@/lib/heb-seed";
 import { loadLocalItems, mergeItems, saveLocalItems, upsertLocalItem } from "@/lib/local-items";
 import {
@@ -102,9 +102,11 @@ import {
   savePins,
 } from "@/lib/pins";
 import {
+  findCheckedShop,
   loadCheckedShops,
   saveCheckedShops,
   shopMatchesNotes,
+  shopsMatch,
   type CheckedShop,
   type ShopPresetId,
   type ShopResult,
@@ -273,6 +275,7 @@ export default function MapApp() {
     const estimate = loadEbtState().estimatedCost;
     return estimate == null ? "" : String(estimate);
   });
+  const [ebtLastBulkBuy, setEbtLastBulkBuy] = useState(() => loadEbtState().lastBulkBuy);
   const [calendarDraft, setCalendarDraft] = useState({
     title: "",
     start: "",
@@ -448,7 +451,7 @@ export default function MapApp() {
     () =>
       shopResults.filter((shop) => {
         if (!shopMatchesNotes(shop, shopNotes)) return false;
-        const saved = checkedShops.find((row) => row.id === shop.id);
+        const saved = findCheckedShop(checkedShops, shop);
         return locationVisible(saved?.scope ?? "personal", saved?.shoppingItems, scopeFilter);
       }),
     [shopResults, shopNotes, checkedShops, scopeFilter],
@@ -868,14 +871,14 @@ export default function MapApp() {
     const map = mapRef.current;
     if (!map || !mapReady) return;
     shopMarkersRef.current.forEach((marker) => marker.remove());
-    const checkedIds = new Set(checkedShops.filter((shop) => shop.checked).map((shop) => shop.id));
     shopMarkersRef.current = visibleShops.map((shop) => {
       const el = document.createElement("button");
       el.type = "button";
-      el.className = checkedIds.has(shop.id) ? "atlas-marker status-passed" : "atlas-marker shop-marker";
-      el.textContent = checkedIds.has(shop.id) ? "✓" : "S";
+      const saved = findCheckedShop(checkedShops, shop);
+      const isChecked = Boolean(saved?.checked);
+      el.className = isChecked ? "atlas-marker status-passed" : "atlas-marker shop-marker";
+      el.textContent = isChecked ? "✓" : "S";
       el.title = shop.name;
-      const saved = checkedShops.find((row) => row.id === shop.id);
       const progress = shoppingProgress(saved?.shoppingItems);
       if (progress) {
         const pill = document.createElement("span");
@@ -1605,25 +1608,33 @@ export default function MapApp() {
   }
 
   function toggleShopChecked(shop: ShopResult) {
+    const existing = findCheckedShop(checkedShops, shop);
+    const becomingChecked = existing ? !existing.checked : true;
+    if (becomingChecked && isSamsClub(shop.name) && !isFuelStop(shop.name, shop.category)) {
+      const meat = suggestedBulkMeat({ ...loadEbtState(), mealPrep: ebtMealPrep, lastBulkBuy: ebtLastBulkBuy });
+      saveEbtState({ ...loadEbtState(), lastBulkBuy: meat });
+      setEbtLastBulkBuy(meat);
+    }
     setCheckedShops((current) => {
-      const existing = current.find((row) => row.id === shop.id);
-      if (existing) {
-        return current.map((row) =>
-          row.id === shop.id ? { ...row, checked: !row.checked, savedAt: new Date().toISOString() } : row,
-        );
-      }
-      return [
-        {
-          ...shop,
-          checked: true,
-          notes: "",
-          savedAt: new Date().toISOString(),
-          scope: scopeFilter === "business" ? "business" : "personal",
-          businessTag: "",
-          shoppingItems: [],
-        },
-        ...current,
-      ];
+      const currentExisting = findCheckedShop(current, shop);
+      const next = currentExisting
+        ? current.map((row) =>
+            shopsMatch(row, shop) ? { ...row, id: shop.id, checked: !row.checked, savedAt: new Date().toISOString() } : row,
+          )
+        : [
+            {
+              ...shop,
+              checked: true,
+              notes: "",
+              savedAt: new Date().toISOString(),
+              scope: scopeFilter === "business" ? "business" : "personal",
+              businessTag: "",
+              shoppingItems: [],
+            } satisfies CheckedShop,
+            ...current,
+          ];
+      saveCheckedShops(next);
+      return next;
     });
   }
 
@@ -2379,6 +2390,7 @@ export default function MapApp() {
             ebtBalance={ebtBalance}
             ebtMealPrep={ebtMealPrep}
             ebtEstimate={ebtEstimate}
+            ebtLastBulkBuy={ebtLastBulkBuy}
             onEbtBalance={(value) => {
               setEbtBalance(value);
               const current = loadEbtState();
@@ -2393,7 +2405,9 @@ export default function MapApp() {
               saveEbtState({ ...loadEbtState(), estimatedCost: value === "" ? null : Number(value) });
             }}
             onCheckedNotes={(id, notes) =>
-              setCheckedShops((current) => current.map((shop) => (shop.id === id ? { ...shop, notes } : shop)))
+              setCheckedShops((current) =>
+                current.map((shop) => (shop.id === id || (selectedShop && shopsMatch(shop, selectedShop)) ? { ...shop, notes } : shop)),
+              )
             }
           />
         ) : null}
@@ -2891,19 +2905,19 @@ export default function MapApp() {
           <p>{selectedShop.address}</p>
           <GasCost costUsd={gasCostFor(selectedShop.lat, selectedShop.lng)} testId="shop-gas-cost" />
           <ScopeBadge
-            scope={checkedShops.find((shop) => shop.id === selectedShop.id)?.scope}
-            businessTag={checkedShops.find((shop) => shop.id === selectedShop.id)?.businessTag}
+            scope={findCheckedShop(checkedShops, selectedShop)?.scope}
+            businessTag={findCheckedShop(checkedShops, selectedShop)?.businessTag}
           />
           <ScopeFields
-            scope={checkedShops.find((shop) => shop.id === selectedShop.id)?.scope ?? "personal"}
-            businessTag={checkedShops.find((shop) => shop.id === selectedShop.id)?.businessTag ?? ""}
+            scope={findCheckedShop(checkedShops, selectedShop)?.scope ?? "personal"}
+            businessTag={findCheckedShop(checkedShops, selectedShop)?.businessTag ?? ""}
             onScope={(scope) =>
               setCheckedShops((current) => {
-                const existing = current.find((shop) => shop.id === selectedShop.id);
+                const existing = findCheckedShop(current, selectedShop);
                 if (existing) {
                   return current.map((shop) =>
-                    shop.id === selectedShop.id
-                      ? { ...shop, scope, businessTag: scope === "business" ? shop.businessTag : "" }
+                    shopsMatch(shop, selectedShop)
+                      ? { ...shop, id: selectedShop.id, scope, businessTag: scope === "business" ? shop.businessTag : "" }
                       : shop,
                   );
                 }
@@ -2912,7 +2926,7 @@ export default function MapApp() {
             }
             onBusinessTag={(businessTag) =>
               setCheckedShops((current) =>
-                current.map((shop) => (shop.id === selectedShop.id ? { ...shop, businessTag } : shop)),
+                current.map((shop) => (shopsMatch(shop, selectedShop) ? { ...shop, businessTag } : shop)),
               )
             }
           />
@@ -2921,19 +2935,19 @@ export default function MapApp() {
             {
               destinationId: selectedShop.id,
               destinationName: selectedShop.name,
-              scope: checkedShops.find((shop) => shop.id === selectedShop.id)?.scope,
-              businessTag: checkedShops.find((shop) => shop.id === selectedShop.id)?.businessTag,
+              scope: findCheckedShop(checkedShops, selectedShop)?.scope,
+              businessTag: findCheckedShop(checkedShops, selectedShop)?.businessTag,
             },
           )}
           <ShoppingGrid
-            items={checkedShops.find((shop) => shop.id === selectedShop.id)?.shoppingItems ?? []}
+            items={findCheckedShop(checkedShops, selectedShop)?.shoppingItems ?? []}
             scopeFilter={scopeFilter}
             onScopeFilter={setScopeFilter}
             onChange={(shoppingItems) =>
               setCheckedShops((current) => {
-                const existing = current.find((shop) => shop.id === selectedShop.id);
+                const existing = findCheckedShop(current, selectedShop);
                 if (existing) {
-                  return current.map((shop) => (shop.id === selectedShop.id ? { ...shop, shoppingItems } : shop));
+                  return current.map((shop) => (shopsMatch(shop, selectedShop) ? { ...shop, shoppingItems } : shop));
                 }
                 return [
                   {

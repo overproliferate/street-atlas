@@ -5,7 +5,7 @@ import StatusBadge from "@/components/StatusBadge";
 import { formatDuration, formatMiles, formatWhen } from "@/lib/format";
 import type { CalendarEvent } from "@/lib/calendar";
 import { ITEM_SCHEMA, type AtlasItem, type ItemStatus } from "@/lib/items";
-import { SHOP_PRESETS, type CheckedShop, type ShopPresetId, type ShopResult } from "@/lib/shops";
+import { findCheckedShop, SHOP_PRESETS, type CheckedShop, type ShopPresetId, type ShopResult } from "@/lib/shops";
 import { PIN_CATEGORIES, type Pin, type PinCategory } from "@/lib/types";
 import { CATEGORY_COLORS } from "@/lib/types";
 import type { TrackedDevice } from "@/lib/devices";
@@ -565,6 +565,7 @@ export function ShopsPanel({
   ebtBalance,
   ebtMealPrep,
   ebtEstimate,
+  ebtLastBulkBuy,
   onEbtBalance,
   onEbtMealPrep,
   onEbtEstimate,
@@ -592,13 +593,13 @@ export function ShopsPanel({
   ebtBalance: string;
   ebtMealPrep: string;
   ebtEstimate: string;
+  ebtLastBulkBuy: "beef" | "chicken" | null;
   onEbtBalance: (value: string) => void;
   onEbtMealPrep: (value: string) => void;
   onEbtEstimate: (value: string) => void;
 }) {
-  const checkedIds = new Set(checked.filter((shop) => shop.checked).map((shop) => shop.id));
   const visible = shops.filter((shop) => {
-    const isChecked = checkedIds.has(shop.id);
+    const isChecked = Boolean(findCheckedShop(checked, shop)?.checked);
     if (filter === "checked") return isChecked;
     if (filter === "unchecked") return !isChecked;
     return true;
@@ -697,7 +698,7 @@ export function ShopsPanel({
       {error ? <p className="search-error">{error}</p> : null}
       <div className="pin-list">
         {visible.map((shop) => {
-          const saved = checked.find((row) => row.id === shop.id);
+          const saved = findCheckedShop(checked, shop);
           const isChecked = Boolean(saved?.checked);
           return (
             <article key={shop.id} className={isChecked ? "pin-card checked-card" : "pin-card"}>
@@ -718,7 +719,7 @@ export function ShopsPanel({
                       notes: `${shop.category} ${shop.name} ${shop.tags.join(" ")} ${notes}`,
                       balance: ebtBalance === "" ? null : Number(ebtBalance),
                       estimatedCost: ebtEstimate === "" ? null : Number(ebtEstimate),
-                      lastBulkBuy: null,
+                      lastBulkBuy: ebtLastBulkBuy,
                       mealPrep: ebtMealPrep,
                     });
                     return pace.message ? <span className="ebt-pace">{pace.message}</span> : null;
@@ -736,7 +737,7 @@ export function ShopsPanel({
               {isChecked ? (
                 <input
                   value={saved?.notes ?? ""}
-                  onChange={(event) => onCheckedNotes(shop.id, event.target.value)}
+                  onChange={(event) => onCheckedNotes(saved?.id ?? shop.id, event.target.value)}
                   placeholder="Check notes"
                 />
               ) : null}
