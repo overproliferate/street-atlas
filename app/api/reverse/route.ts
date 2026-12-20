@@ -1,6 +1,10 @@
 import { reverseNominatim } from "@/lib/geocode";
+import { allowRequest, clientKey } from "@/lib/rate-limit";
 
 export async function GET(request: Request) {
+  if (!allowRequest(`reverse:${clientKey(request)}`, 40, 10 * 60 * 1000)) {
+    return Response.json({ error: "Too many reverse lookups. Try again in a moment." }, { status: 429 });
+  }
   const url = new URL(request.url);
   const lat = Number(url.searchParams.get("lat"));
   const lng = Number(url.searchParams.get("lng"));

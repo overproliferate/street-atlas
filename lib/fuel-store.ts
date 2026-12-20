@@ -4,6 +4,7 @@ import {
   sanitizeAreaAverage,
   sanitizeFuelPrice,
   sanitizeFuelProfile,
+  upgradeUnusedFuelBaseline,
   type FuelAreaAverage,
   type FuelPrice,
   type FuelProfile,
@@ -21,6 +22,10 @@ type ProfileRow = {
   tank_percent: number | string;
   gallons_override: number | string | null;
   mpg_override: number | string | null;
+  odometer_miles?: number | string | null;
+  primary_device_id?: string | null;
+  mpg_calibrated_at?: string | Date | null;
+  mpg_reset_at?: string | Date | null;
   updated_at: string | Date;
 };
 
@@ -46,12 +51,13 @@ type AverageRow = {
 export async function getFuelProfile(): Promise<FuelProfile> {
   const rows = await sql<ProfileRow>(
     `select vehicle_name, tank_capacity, avg_mpg, city_mpg, highway_mpg, fuel_grade, octane_min, octane_max,
-            tank_percent, gallons_override, mpg_override, updated_at
+            tank_percent, gallons_override, mpg_override, odometer_miles, primary_device_id,
+            mpg_calibrated_at, mpg_reset_at, updated_at
      from fuel_profile where id = 'default'`,
   );
   const row = rows[0];
   if (!row) return DEFAULT_FUEL_PROFILE;
-  return sanitizeFuelProfile({
+  return upgradeUnusedFuelBaseline(sanitizeFuelProfile({
     vehicleName: row.vehicle_name,
     tankCapacity: row.tank_capacity,
     avgMpg: row.avg_mpg,
@@ -63,8 +69,12 @@ export async function getFuelProfile(): Promise<FuelProfile> {
     tankPercent: row.tank_percent,
     gallonsOverride: row.gallons_override,
     mpgOverride: row.mpg_override,
+    odometerMiles: row.odometer_miles,
+    primaryDeviceId: row.primary_device_id,
+    mpgCalibratedAt: row.mpg_calibrated_at ? new Date(row.mpg_calibrated_at).toISOString() : null,
+    mpgResetAt: row.mpg_reset_at ? new Date(row.mpg_reset_at).toISOString() : null,
     updatedAt: new Date(row.updated_at).toISOString(),
-  });
+  }));
 }
 
 export async function saveFuelProfileRow(profile: FuelProfile): Promise<FuelProfile> {
@@ -72,8 +82,9 @@ export async function saveFuelProfileRow(profile: FuelProfile): Promise<FuelProf
   await sql(
     `insert into fuel_profile (
       id, vehicle_name, tank_capacity, avg_mpg, city_mpg, highway_mpg, fuel_grade, octane_min, octane_max,
-      tank_percent, gallons_override, mpg_override, updated_at
-    ) values ('default',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+      tank_percent, gallons_override, mpg_override, odometer_miles, primary_device_id,
+      mpg_calibrated_at, mpg_reset_at, updated_at
+    ) values ('default',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
     on conflict (id) do update set
       vehicle_name = excluded.vehicle_name,
       tank_capacity = excluded.tank_capacity,
@@ -86,6 +97,10 @@ export async function saveFuelProfileRow(profile: FuelProfile): Promise<FuelProf
       tank_percent = excluded.tank_percent,
       gallons_override = excluded.gallons_override,
       mpg_override = excluded.mpg_override,
+      odometer_miles = excluded.odometer_miles,
+      primary_device_id = excluded.primary_device_id,
+      mpg_calibrated_at = excluded.mpg_calibrated_at,
+      mpg_reset_at = excluded.mpg_reset_at,
       updated_at = excluded.updated_at`,
     [
       next.vehicleName,
@@ -99,6 +114,10 @@ export async function saveFuelProfileRow(profile: FuelProfile): Promise<FuelProf
       next.tankPercent,
       next.gallonsOverride,
       next.mpgOverride,
+      next.odometerMiles,
+      next.primaryDeviceId,
+      next.mpgCalibratedAt,
+      next.mpgResetAt,
       next.updatedAt,
     ],
   );

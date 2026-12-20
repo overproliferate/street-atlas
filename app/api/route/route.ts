@@ -31,7 +31,8 @@ export async function GET(request: Request) {
     return Response.json({ error: "Valid from and to coordinates are required." }, { status: 400 });
   }
 
-  const endpoint = `https://router.project-osrm.org/route/v1/${mode}/${fromLng},${fromLat};${toLng},${toLat}?overview=full&geometries=geojson&steps=true`;
+  const router = mode === "foot" ? "routed-foot" : "routed-car";
+  const endpoint = `https://routing.openstreetmap.de/${router}/route/v1/${mode}/${fromLng},${fromLat};${toLng},${toLat}?overview=full&geometries=geojson&steps=true`;
   try {
     const response = await fetch(endpoint, {
       headers: { Accept: "application/json", "User-Agent": "StreetAtlas/1.0 (route planner)" },
@@ -54,7 +55,7 @@ export async function GET(request: Request) {
             name?: string;
             distance?: number;
             duration?: number;
-            maneuver?: { instruction?: string; type?: string; modifier?: string };
+            maneuver?: { instruction?: string; type?: string; modifier?: string; location?: [number, number] };
           }>;
         }>;
       }>;
@@ -69,6 +70,8 @@ export async function GET(request: Request) {
         name: step.name || "",
         distance: step.distance ?? 0,
         duration: step.duration ?? 0,
+        lng: step.maneuver?.location?.[0] ?? null,
+        lat: step.maneuver?.location?.[1] ?? null,
       })),
     );
     return Response.json({

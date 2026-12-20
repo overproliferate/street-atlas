@@ -4,7 +4,7 @@ import { sanitizeAreaAverage, sanitizeFuelPrice } from "@/lib/fuel";
 import { allowRequest, clientKey } from "@/lib/rate-limit";
 
 export async function GET(request: Request) {
-  const denied = requireApiKey(request, { allowQuery: true });
+  const denied = requireApiKey(request);
   if (denied) return denied;
   if (!allowRequest(`fuel-prices:${clientKey(request)}`, 120, 10 * 60 * 1000)) {
     return Response.json({ error: "Too many fuel price reads. Try again in a moment." }, { status: 429 });
@@ -18,7 +18,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const denied = requireApiKey(request, { allowQuery: true });
+  const denied = requireApiKey(request);
   if (denied) return denied;
   if (!allowRequest(`fuel-price-write:${clientKey(request)}`, 80, 10 * 60 * 1000)) {
     return Response.json({ error: "Too many fuel price updates. Try again in a moment." }, { status: 429 });

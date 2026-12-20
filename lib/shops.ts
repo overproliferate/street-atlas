@@ -65,6 +65,25 @@ export function saveCheckedShops(shops: CheckedShop[]): void {
   window.localStorage.setItem(CHECKED_SHOPS_KEY, JSON.stringify(shops.slice(0, 500)));
 }
 
+export function shopsMatch(
+  left: Pick<ShopResult, "id" | "name" | "lat" | "lng">,
+  right: Pick<ShopResult, "id" | "name" | "lat" | "lng">,
+): boolean {
+  if (left.id && right.id && left.id === right.id) return true;
+  return (
+    left.name.trim().toLowerCase() === right.name.trim().toLowerCase() &&
+    Math.abs(left.lat - right.lat) < 0.0008 &&
+    Math.abs(left.lng - right.lng) < 0.0008
+  );
+}
+
+export function findCheckedShop<T extends Pick<ShopResult, "id" | "name" | "lat" | "lng">>(
+  checked: T[],
+  shop: Pick<ShopResult, "id" | "name" | "lat" | "lng">,
+): T | undefined {
+  return checked.find((row) => shopsMatch(row, shop));
+}
+
 export function shopMatchesNotes(shop: ShopResult, notes: string): boolean {
   const needle = notes.trim().toLowerCase();
   if (!needle) return true;

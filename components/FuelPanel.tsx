@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { formatMiles, formatWhen } from "@/lib/format";
 import {
   FUEL_GRADE_LABELS,
@@ -7,6 +8,7 @@ import {
   TANK_PRESETS,
   computeFuelState,
   fuelGradeLabel,
+  computePremiumAreaAverage,
   matchStationPrice,
   quoteRefill,
   type FuelAreaAverage,
@@ -15,6 +17,10 @@ import {
   type FuelProfile,
   type FuelStation,
 } from "@/lib/fuel";
+import type { FillUp } from "@/lib/fillups";
+import { BASELINE_MPG } from "@/lib/fillups";
+import type { MileageSnapshot } from "@/lib/mileage";
+import { matchesScope, type ScopeFilter } from "@/lib/scope";
 
 export default function FuelPanel({
   profile,
@@ -28,6 +34,9 @@ export default function FuelPanel({
   error,
   keyInput,
   originLabel,
+  mileage,
+  fillUps,
+  scopeFilter,
   onProfile,
   onGrade,
   onRadius,
@@ -39,6 +48,8 @@ export default function FuelPanel({
   onAreaAverage,
   onFly,
   onDirections,
+  onFillUp,
+  onResetMpg,
 }: {
   profile: FuelProfile;
   prices: FuelPrice[];
@@ -51,6 +62,9 @@ export default function FuelPanel({
   error: string;
   keyInput: string;
   originLabel: string;
+  mileage: MileageSnapshot | null;
+  fillUps: FillUp[];
+  scopeFilter: ScopeFilter;
   onProfile: (profile: FuelProfile) => void;
   onGrade: (grade: FuelGrade) => void;
   onRadius: (radius: 1 | 3 | 5 | 10) => void;
@@ -62,12 +76,27 @@ export default function FuelPanel({
   onAreaAverage: (pricePerGallon: number) => void;
   onFly: (station: FuelStation) => void;
   onDirections: (station: FuelStation) => void;
+  onFillUp: (fillUp: Partial<FillUp> & { gallons: number }) => void;
+  onResetMpg: () => void;
 }) {
   const fuel = computeFuelState(profile);
+  const [odometerInput, setOdometerInput] = useState(String(profile.odometerMiles ?? 0));
+  const [tankGallonsInput, setTankGallonsInput] = useState(fuel.gallonsRemaining.toFixed(2));
+  const [lastAreaAverage, setLastAreaAverage] = useState<number | null>(null);
+  const [fillGallons, setFillGallons] = useState("");
+  const [fillCost, setFillCost] = useState("");
+  const [fillPrice, setFillPrice] = useState("");
+  const [fillOdometer, setFillOdometer] = useState("");
+  const [fillMiles, setFillMiles] = useState("");
+  const [fillStation, setFillStation] = useState("");
+  const [fillFullTank, setFillFullTank] = useState(true);
+  const [fillLogged, setFillLogged] = useState(false);
+  const visibleFillUps = fillUps.filter((row) => matchesScope(row.scope, scopeFilter));
   const nearest = stations[0] ?? null;
-  const nearestPrice = nearest ? matchStationPrice(nearest, prices, grade) : null;
+  const nearestPrice = nearest ? matchStationPrice(nearest, prices, "premium") : null;
+  const premiumAverage = computePremiumAreaAverage(prices, null, 10) ?? (areaAverage?.grade === "premium" ? areaAverage : null);
   const quotes = stations.map((station) => {
-    const price = matchStationPrice(station, prices, grade);
+    const price = matchStationPrice(station, prices, "premium");
     return {
       station,
       quote: quoteRefill({
@@ -77,7 +106,7 @@ export default function FuelPanel({
         nearestMiles: (nearest?.distanceMeters ?? 0) / 1609.344,
         price,
         nearestPrice: nearestPrice?.pricePerGallon ?? null,
-        areaAverage: areaAverage?.pricePerGallon ?? null,
+        areaAverage: premiumAverage?.pricePerGallon ?? null,
       }),
     };
   });
@@ -189,6 +218,7 @@ export default function FuelPanel({
       </div>
       <p className="empty-copy" data-testid="fuel-grade-label">
         Fuel grade: {fuelGradeLabel(profile.fuelGrade, profile.octaneMin, profile.octaneMax)}
+        {grade !== "premium" ? " · destination costs still use Premium area average" : ""}
       </p>
       <label>
         Tank level {fuel.tankPercent.toFixed(0)}%
@@ -248,10 +278,153 @@ export default function FuelPanel({
           />
         </label>
       </div>
+      <div className="coord-grid">
+        <label>
+          Current gallons
+          <input
+            data-testid="fuel-current-gallons"
+            type="number"
+            min={0}
+            max={profile.tankCapacity}
+            step="0.1"
+            value={tankGallonsInput}
+            onChange={(event) => setTankGallonsInput(event.target.value)}
+            onBlur={() => {
+              const gallons = Number(tankGallonsInput);
+              if (!Number.isFinite(gallons)) return;
+              patch({
+                gallonsOverride: gallons,
+                tankPercent: profile.tankCapacity > 0 ? (gallons / profile.tankCapacity) * 100 : 0,
+              });
+            }}
+          />
+        </label>
+        <label>
+          Odometer miles
+          <input
+            data-testid="fuel-odometer"
+            type="number"
+            min={0}
+            step="0.1"
+            value={odometerInput}
+            onChange={(event) => setOdometerInput(event.target.value)}
+            onBlur={() => {
+              const miles = Number(odometerInput);
+              if (!Number.isFinite(miles) || miles < 0) return;
+              patch({ odometerMiles: miles });
+            }}
+          />
+        </label>
+      </div>
       <div className="fuel-stats" data-testid="fuel-stats">
         <span>{fuel.gallonsRemaining.toFixed(2)} gal left</span>
         <span>{fuel.estimatedMilesLeft.toFixed(0)} mi estimated</span>
         <span>{fuel.gallonsToFill.toFixed(2)} gal to fill</span>
+      </div>
+      <div className="fuel-stats" data-testid="gps-mileage">
+        <span>GPS today {(mileage?.todayMiles ?? 0).toFixed(1)} mi</span>
+        <span>Trip {(mileage?.tripMiles ?? 0).toFixed(1)} mi</span>
+        <span>Odometer {(profile.odometerMiles ?? 0).toFixed(1)} mi</span>
+      </div>
+      <p className="eyebrow">Fill-up & MPG calibration</p>
+      <p className="empty-copy" data-testid="fuel-calibrated-mpg">
+        Active MPG {fuel.avgMpg.toFixed(1)}
+        {profile.mpgCalibratedAt ? ` · calibrated ${formatWhen(profile.mpgCalibratedAt)}` : ` · baseline ${BASELINE_MPG}`}
+      </p>
+      <div className="coord-grid">
+        <input
+          data-testid="fillup-gallons"
+          value={fillGallons}
+          onChange={(event) => setFillGallons(event.target.value)}
+          placeholder="Gallons added"
+        />
+        <input
+          data-testid="fillup-cost"
+          value={fillCost}
+          onChange={(event) => setFillCost(event.target.value)}
+          placeholder="Total cost"
+        />
+      </div>
+      <div className="coord-grid">
+        <input
+          data-testid="fillup-price"
+          value={fillPrice}
+          onChange={(event) => setFillPrice(event.target.value)}
+          placeholder="$ / gal"
+        />
+        <input
+          data-testid="fillup-odometer"
+          value={fillOdometer}
+          onChange={(event) => setFillOdometer(event.target.value)}
+          placeholder="Odometer"
+        />
+      </div>
+      <div className="coord-grid">
+        <input
+          data-testid="fillup-miles"
+          value={fillMiles}
+          onChange={(event) => setFillMiles(event.target.value)}
+          placeholder="Miles since last fill"
+        />
+        <input
+          data-testid="fillup-station"
+          value={fillStation}
+          onChange={(event) => setFillStation(event.target.value)}
+          placeholder="Station name"
+        />
+      </div>
+      <label className="label-toggle">
+        <input
+          type="checkbox"
+          data-testid="fillup-full-tank"
+          checked={fillFullTank}
+          onChange={(event) => setFillFullTank(event.target.checked)}
+        />
+        Full tank
+      </label>
+      <button
+        type="button"
+        className={fillLogged ? "fillup-logged" : ""}
+        data-testid="fillup-save"
+        onClick={() => {
+          const gallons = Number(fillGallons);
+          if (!Number.isFinite(gallons) || gallons <= 0) return;
+          onFillUp({
+            gallons,
+            totalCost: fillCost ? Number(fillCost) : null,
+            pricePerGallon: fillPrice ? Number(fillPrice) : null,
+            odometerMiles: fillOdometer ? Number(fillOdometer) : null,
+            milesSince: fillMiles ? Number(fillMiles) : null,
+            stationName: fillStation,
+            fullTank: fillFullTank,
+            scope: scopeFilter === "business" ? "business" : "personal",
+          });
+          setFillGallons("");
+          setFillCost("");
+          setFillPrice("");
+          setFillMiles("");
+          setFillLogged(true);
+          window.setTimeout(() => setFillLogged(false), 1400);
+        }}
+      >
+        {fillLogged ? "Fill-up logged" : "Log fill-up"}
+      </button>
+      <button type="button" data-testid="mpg-reset" onClick={onResetMpg}>
+        Reset MPG to {BASELINE_MPG} baseline
+      </button>
+      <div className="fillup-list" data-testid="fillup-list">
+        {visibleFillUps.map((row) => (
+          <article key={row.id} className="pin-card">
+            <strong>{row.stationName || "Fill-up"}</strong>
+            <span>
+              {row.gallons.toFixed(2)} gal
+              {row.totalCost != null ? ` · $${row.totalCost.toFixed(2)}` : ""}
+              {row.computedMpg != null ? ` · ${row.computedMpg.toFixed(1)} MPG` : ""}
+              {row.fullTank ? " · full tank" : ""}
+            </span>
+          </article>
+        ))}
+        {visibleFillUps.length === 0 ? <p className="empty-copy">No fill-ups logged in this scope yet.</p> : null}
       </div>
       <label className="label-toggle">
         <input
@@ -315,21 +488,28 @@ export default function FuelPanel({
           placeholder="Log a real area average"
           onBlur={(event) => {
             const value = Number(event.target.value);
-            if (Number.isFinite(value) && value > 0) onAreaAverage(value);
+            if (Number.isFinite(value) && value > 0 && value !== lastAreaAverage) {
+              setLastAreaAverage(value);
+              onAreaAverage(value);
+            }
           }}
           onKeyDown={(event) => {
             if (event.key !== "Enter") return;
             const value = Number((event.target as HTMLInputElement).value);
-            if (Number.isFinite(value) && value > 0) onAreaAverage(value);
+            if (Number.isFinite(value) && value > 0 && value !== lastAreaAverage) {
+              setLastAreaAverage(value);
+              onAreaAverage(value);
+            }
           }}
         />
       </label>
-      {areaAverage ? (
-        <p className="empty-copy">
-          Area average ${areaAverage.pricePerGallon.toFixed(3)} · {areaAverage.source} · {formatWhen(areaAverage.updatedAt)}
+      {premiumAverage ? (
+        <p className="empty-copy" data-testid="premium-area-average">
+          Premium area average ${premiumAverage.pricePerGallon.toFixed(3)} / gal · {premiumAverage.source} ·{" "}
+          {formatWhen(premiumAverage.updatedAt)}
         </p>
       ) : (
-        <p className="empty-copy">Area average not yet logged.</p>
+        <p className="empty-copy">Premium area average not yet available. Log Premium station prices to compute it.</p>
       )}
       <button type="button" data-testid="fuel-search" onClick={onSearch} disabled={loading}>
         {loading ? "Finding stations" : "Find nearby gas stations"}
@@ -361,7 +541,7 @@ export default function FuelPanel({
                     ${quote.price.pricePerGallon.toFixed(3)} / gal · refill ${quote.refillCost?.toFixed(2)} · net $
                     {quote.netCost?.toFixed(2)}
                     {quote.savingsVsNearest != null ? ` · vs nearest ${formatMoney(quote.savingsVsNearest)}` : ""}
-                    {quote.savingsVsArea != null ? ` · vs area ${formatMoney(quote.savingsVsArea)}` : ""}
+                    {quote.savingsVsArea != null ? ` · vs Premium area ${formatMoney(quote.savingsVsArea)}` : ""}
                   </span>
                 ) : (
                   <span>Price not yet logged</span>
@@ -369,7 +549,7 @@ export default function FuelPanel({
               </div>
             </button>
             <label>
-              Log {grade} price
+              Log Premium price
               <input
                 type="number"
                 min={0.01}

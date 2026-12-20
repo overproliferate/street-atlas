@@ -1,4 +1,4 @@
-import { haversineMeters } from "@/lib/geo";
+import { coarsenPoint, haversineMeters } from "@/lib/geo";
 import { allowRequest, clientKey } from "@/lib/rate-limit";
 import { SHOP_PRESETS, type ShopResult } from "@/lib/shops";
 
@@ -35,18 +35,19 @@ export async function GET(request: Request) {
 
   const preset = SHOP_PRESETS.find((entry) => entry.id === presetId) ?? SHOP_PRESETS[0];
   const radiusMeters = milesToMeters(radiusMiles);
-  const overpass = await searchOverpass(lat, lng, radiusMeters, preset.overpass, keyword);
+  const coarse = coarsenPoint(lat, lng);
+  const overpass = await searchOverpass(coarse.lat, coarse.lng, radiusMeters, preset.overpass, keyword);
   if (overpass.length > 0) {
     return Response.json({ shops: sortShops(overpass, lat, lng), source: "overpass" });
   }
 
   const query = keyword || preset.query;
-  const nominatim = await searchNominatim(query, lat, lng, radiusMiles);
+  const nominatim = await searchNominatim(query, coarse.lat, coarse.lng, radiusMiles);
   if (nominatim.length > 0) {
     return Response.json({ shops: sortShops(nominatim, lat, lng), source: "nominatim" });
   }
 
-  const photon = await searchPhoton(query, lat, lng, radiusMeters);
+  const photon = await searchPhoton(query, coarse.lat, coarse.lng, radiusMeters);
   return Response.json({ shops: sortShops(photon, lat, lng), source: photon.length ? "photon" : "none" });
 }
 
