@@ -65,6 +65,38 @@ export function decideMileage(previous: GpsPoint | null, next: GpsPoint, now = D
   return { accepted: true, miles: meters / METERS_PER_MILE, reason: "ok" };
 }
 
+export function shouldReanchorMileage(decision: MileageDecision): boolean {
+  return decision.reason === "jump" || decision.reason === "speed";
+}
+
+export function nextMileageState(
+  previous: GpsPoint | null,
+  next: GpsPoint,
+  tripMiles: number,
+  now = Date.now(),
+): {
+  decision: MileageDecision;
+  anchor: GpsPoint | null;
+  tripMiles: number;
+  addedMiles: number;
+  reanchored: boolean;
+} {
+  const decision = decideMileage(previous, next, now);
+  if (decision.accepted) {
+    return {
+      decision,
+      anchor: next,
+      tripMiles: tripMiles + decision.miles,
+      addedMiles: decision.miles,
+      reanchored: false,
+    };
+  }
+  if (shouldReanchorMileage(decision)) {
+    return { decision, anchor: next, tripMiles, addedMiles: 0, reanchored: true };
+  }
+  return { decision, anchor: previous, tripMiles, addedMiles: 0, reanchored: false };
+}
+
 export function gallonsForMiles(miles: number, mpg: number): number {
   if (!Number.isFinite(miles) || miles <= 0) return 0;
   if (!Number.isFinite(mpg) || mpg <= 0) return 0;

@@ -13,7 +13,7 @@ import {
   upgradeUnusedFuelBaseline,
   chooseRefreshFuelProfile,
 } from "../lib/fuel";
-import { applyTankDeduction, decideMileage, gallonsForMiles } from "../lib/mileage";
+import { applyTankDeduction, decideMileage, gallonsForMiles, nextMileageState } from "../lib/mileage";
 import { normalizeTimestamp, timestampTooFarInFuture } from "../lib/devices";
 import {
   INGEST_PREAUTH_LIMIT,
@@ -342,6 +342,27 @@ test("GPS mileage rejects replayed, future, and impossible jumps", () => {
   assert.equal(normalizeTimestamp("2026-12-20T12:00:00.000Z"), "2026-12-20T12:00:00.000Z");
 });
 
+test("a >5 km jump re-anchors mileage and the next normal ping counts again", () => {
+  const first = { lat: 27.8, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T12:00:00.000Z" };
+  const jump = { lat: 27.86, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T12:10:00.000Z" };
+  const resume = { lat: 27.87, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T12:20:00.000Z" };
+  const started = nextMileageState(null, first, 0, Date.parse(first.timestamp));
+  assert.equal(started.addedMiles, 0);
+  const jumped = nextMileageState(started.anchor, jump, started.tripMiles, Date.parse(jump.timestamp));
+  assert.equal(jumped.decision.reason, "jump");
+  assert.equal(jumped.addedMiles, 0);
+  assert.equal(jumped.reanchored, true);
+  assert.equal(jumped.anchor?.lat, 27.86);
+  assert.equal(jumped.anchor?.timestamp, jump.timestamp);
+  const continued = nextMileageState(jumped.anchor, resume, jumped.tripMiles, Date.parse(resume.timestamp));
+  assert.equal(continued.decision.accepted, true);
+  assert.ok(continued.addedMiles > 0.5);
+  const replay = nextMileageState(continued.anchor, resume, continued.tripMiles, Date.parse(resume.timestamp));
+  assert.equal(replay.decision.reason, "replay");
+  assert.equal(replay.reanchored, false);
+  assert.equal(replay.anchor?.timestamp, resume.timestamp);
+});
+
 test("refreshFuel keeps the server GPS profile instead of stale local state", () => {
   const server = { ...DEFAULT_FUEL_PROFILE, odometerMiles: 176210, gallonsOverride: 13.2, updatedAt: "2026-12-20T12:00:00.000Z" };
   const local = { ...DEFAULT_FUEL_PROFILE, odometerMiles: 176197, gallonsOverride: 14.5, updatedAt: "2026-12-20T13:00:00.000Z" };
@@ -364,6 +385,35 @@ assert bridge.url_allowed("http://jtl-laptop.ts.net")
 assert bridge.url_allowed("https://street-atlas.apps.grok.bot")
 assert not bridge.url_allowed("http://street-atlas.apps.grok.bot")
 assert not bridge.url_allowed("http://example.com")
+print("ok")
+`;
+  const result = spawnSync("python3", ["-c", script], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /ok/);
+});
+
+test("bridge first run starts at EOF and caps the retry queue", () => {
+  const script = `
+import importlib.util, json, tempfile
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("bridge", "scripts/jtl-laptop-bridge.py")
+bridge = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bridge)
+with tempfile.TemporaryDirectory() as tmp:
+    pings = Path(tmp) / "pings.jsonl"
+    state = Path(tmp) / "pings.jsonl.bridge-state.json"
+    pings.write_text('{"lat":1}\\n{"lat":2}\\n', encoding="utf-8")
+    fresh = bridge.load_state(state, pings)
+    assert fresh["offset"] == pings.stat().st_size
+    assert fresh["retry"] == []
+    state.write_text("{not-json", encoding="utf-8")
+    corrupt = bridge.load_state(state, pings)
+    assert corrupt["offset"] == pings.stat().st_size
+    retry = [{"n": i} for i in range(520)]
+    capped = bridge.cap_retry(retry)
+    assert len(capped) == 500
+    assert capped[0]["n"] == 20
+    assert capped[-1]["n"] == 519
 print("ok")
 `;
   const result = spawnSync("python3", ["-c", script], { encoding: "utf8" });

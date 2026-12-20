@@ -38,6 +38,7 @@ DEFAULT_PINGS = Path(
 INGEST_PATH = "/api/owntracks/ingest"
 POLL_SECONDS = 2.0
 MAX_BATCH = 20
+MAX_RETRY = 500
 TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
 
 
@@ -90,23 +91,35 @@ def state_path(pings: Path) -> Path:
     return pings.with_name(pings.name + ".bridge-state.json")
 
 
-def load_state(path: Path) -> dict:
+def pings_eof(pings: Path | None) -> int:
+    if pings is None or not pings.exists():
+        return 0
+    return pings.stat().st_size
+
+
+def cap_retry(retry: list) -> list:
+    rows = [row for row in retry if isinstance(row, dict)]
+    return rows[-MAX_RETRY:]
+
+
+def load_state(path: Path, pings: Path | None = None) -> dict:
+    fresh_offset = pings_eof(pings)
     if not path.exists():
-        return {"offset": 0, "retry": []}
+        return {"offset": fresh_offset, "retry": []}
     try:
         parsed = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return {"offset": 0, "retry": []}
-    offset = parsed.get("offset", 0)
+        return {"offset": fresh_offset, "retry": []}
+    offset = parsed.get("offset", fresh_offset)
     retry = parsed.get("retry", [])
     return {
-        "offset": int(offset) if isinstance(offset, int) or str(offset).isdigit() else 0,
-        "retry": retry if isinstance(retry, list) else [],
+        "offset": int(offset) if isinstance(offset, int) or str(offset).isdigit() else fresh_offset,
+        "retry": cap_retry(retry if isinstance(retry, list) else []),
     }
 
 
 def save_state(path: Path, offset: int, retry: list) -> None:
-    path.write_text(json.dumps({"offset": offset, "retry": retry}), encoding="utf-8")
+    path.write_text(json.dumps({"offset": offset, "retry": cap_retry(retry)}), encoding="utf-8")
 
 
 def normalize_payload(raw: object) -> list[dict]:
@@ -208,9 +221,9 @@ def forward_payloads(payloads: list[dict]) -> list[dict]:
 
 def drain(path: Path, replay_all: bool = False) -> None:
     cursor = state_path(path)
-    state = load_state(cursor)
+    state = load_state(cursor, path)
     offset = 0 if replay_all else state["offset"]
-    retry = [] if replay_all else [row for row in state["retry"] if isinstance(row, dict)]
+    retry = [] if replay_all else cap_retry(state["retry"])
     lines, next_offset = read_new_lines(path, offset)
     payloads = retry + payloads_from_lines(lines)
     if not payloads:

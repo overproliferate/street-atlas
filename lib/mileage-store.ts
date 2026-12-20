@@ -4,9 +4,9 @@ import { computeFuelState } from "./fuel";
 import { getFuelProfile, saveFuelProfileRow } from "./fuel-store";
 import {
   applyTankDeduction,
-  decideMileage,
   gallonsForMiles,
   localDayKey,
+  nextMileageState,
   type GpsPoint,
   type MileageSnapshot,
 } from "./mileage";
@@ -79,28 +79,35 @@ async function applyGpsPingLocked(ping: DevicePing): Promise<MileageSnapshot> {
           timestamp: state.last_seen ? new Date(state.last_seen).toISOString() : ping.timestamp,
         }
       : null;
-  const decision = decideMileage(previous, {
-    lat: ping.lat,
-    lng: ping.lng,
-    accuracy: ping.accuracy,
-    timestamp: ping.timestamp,
-  });
-  if (!decision.accepted) {
+  const step = nextMileageState(
+    previous,
+    {
+      lat: ping.lat,
+      lng: ping.lng,
+      accuracy: ping.accuracy,
+      timestamp: ping.timestamp,
+    },
+    Number(state?.trip_miles ?? 0),
+  );
+  if (!step.decision.accepted && !step.reanchored) {
     return getMileageSnapshot();
   }
 
   const mpg = profile.mpgOverride ?? profile.avgMpg;
-  const gallonsUsed = gallonsForMiles(decision.miles, mpg);
+  const gallonsUsed = gallonsForMiles(step.addedMiles, mpg);
   const fuel = computeFuelState(profile);
   const tank = applyTankDeduction(fuel.gallonsRemaining, gallonsUsed, profile.tankCapacity);
-  const nextProfile = await saveFuelProfileRow({
-    ...profile,
-    odometerMiles: Math.round((profile.odometerMiles + decision.miles) * 10) / 10,
-    gallonsOverride: tank.gallonsRemaining,
-    tankPercent: tank.tankPercent,
-  });
+  const nextProfile =
+    step.addedMiles > 0
+      ? await saveFuelProfileRow({
+          ...profile,
+          odometerMiles: Math.round((profile.odometerMiles + step.addedMiles) * 10) / 10,
+          gallonsOverride: tank.gallonsRemaining,
+          tankPercent: tank.tankPercent,
+        })
+      : profile;
 
-  const tripMiles = Number(state?.trip_miles ?? 0) + decision.miles;
+  const tripMiles = step.tripMiles;
   await withTransaction(async (query) => {
     await query(
       `insert into gps_mileage_state (id, device_id, last_lat, last_lng, last_accuracy, last_seen, trip_miles, updated_at)
@@ -116,7 +123,7 @@ async function applyGpsPingLocked(ping: DevicePing): Promise<MileageSnapshot> {
       [ping.deviceId, ping.lat, ping.lng, ping.accuracy, ping.timestamp, tripMiles],
     );
 
-    if (decision.miles > 0) {
+    if (step.addedMiles > 0) {
       const day = localDayKey(new Date(ping.timestamp));
       await query(
         `insert into gps_mileage_days (day, miles, gallons, updated_at)
@@ -125,7 +132,7 @@ async function applyGpsPingLocked(ping: DevicePing): Promise<MileageSnapshot> {
            miles = gps_mileage_days.miles + excluded.miles,
            gallons = gps_mileage_days.gallons + excluded.gallons,
            updated_at = now()`,
-        [day, decision.miles, gallonsUsed],
+        [day, step.addedMiles, gallonsUsed],
       );
     }
   });
