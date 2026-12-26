@@ -15,7 +15,7 @@ create table if not exists device_allowlist (
 create index if not exists device_allowlist_status_idx on device_allowlist (status);
 
 alter table fuel_profile add column if not exists odometer_miles double precision not null default 0;
-alter table fuel_profile add column if not exists primary_device_id text not null default 'justin-s26fe';
+alter table fuel_profile add column if not exists primary_device_id text not null default 'example-phone';
 alter table fuel_profile add column if not exists mpg_calibrated_at timestamptz;
 alter table fuel_profile add column if not exists mpg_reset_at timestamptz;
 

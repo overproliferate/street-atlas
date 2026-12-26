@@ -61,6 +61,7 @@ import {
 import {
   computeFuelState,
   currentPremiumPrice,
+  DEFAULT_FUEL_PROFILE,
   destinationGasCost,
   formatGasGlance,
   loadFuelPrices,
@@ -1400,7 +1401,7 @@ export default function MapApp() {
     if (liveFix) return { label: "Current location", lat: liveFix.lat, lng: liveFix.lng };
     const live = currentPlace();
     if (live) return live;
-    return { label: "Home", lat: DEFAULT_CENTER.lat, lng: DEFAULT_CENTER.lng };
+    return { label: "Map center", lat: DEFAULT_CENTER.lat, lng: DEFAULT_CENTER.lng };
   }
 
   function directionsHere(place: PlaceValue, fromLive = false) {
@@ -1795,7 +1796,7 @@ export default function MapApp() {
   function tripOrigin() {
     if (liveFix) return { lat: liveFix.lat, lng: liveFix.lng, label: "My live location" };
     if (routeFrom) return routeFrom;
-    return { label: "Home", lat: DEFAULT_CENTER.lat, lng: DEFAULT_CENTER.lng };
+    return { label: "Map center", lat: DEFAULT_CENTER.lat, lng: DEFAULT_CENTER.lng };
   }
 
   function gasCostFor(lat: number, lng: number): number | null {
@@ -1937,7 +1938,7 @@ export default function MapApp() {
       if (!response.ok) throw new Error("Could not reset MPG.");
       const next = sanitizeFuelProfile({
         ...fuelProfile,
-        avgMpg: body.avgMpg ?? 22.9,
+        avgMpg: body.avgMpg ?? DEFAULT_FUEL_PROFILE.avgMpg,
         mpgOverride: null,
         mpgResetAt: new Date().toISOString(),
         mpgCalibratedAt: null,

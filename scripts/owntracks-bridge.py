@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Forward accepted OwnTracks pings from JTL-Laptop to Street Atlas.
+"""Forward accepted OwnTracks pings from a local jsonl file to Street Atlas.
 
 Uses only the Python standard library. Configure with environment variables:
 
   STREET_ATLAS_URL            Base URL, e.g. http://127.0.0.1:3000
-                              or https://street-atlas.apps.grok.bot
+                              or https://street-atlas.example
   STREET_ATLAS_DEVICE_TOKEN   Pairing token issued after allowlist approval
-  OWNTRACKS_PINGS_PATH        Optional path to pings.jsonl
+  OWNTRACKS_PINGS_PATH        Optional path to pings.jsonl (default: ./pings.jsonl)
   STREET_ATLAS_DEVICE_ID      Optional fallback device id
   STREET_ATLAS_BRIDGE_STATE   Optional cursor/retry state path
 
@@ -27,14 +27,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 
-DEFAULT_PINGS = Path(
-    os.environ.get(
-        "OWNTRACKS_PINGS_PATH",
-        r"C:\Users\jtluj\owntracks-receiver\pings.jsonl"
-        if os.name == "nt"
-        else "./pings.jsonl",
-    )
-)
+DEFAULT_PINGS = Path(os.environ.get("OWNTRACKS_PINGS_PATH", "./pings.jsonl"))
 INGEST_PATH = "/api/owntracks/ingest"
 POLL_SECONDS = 2.0
 MAX_BATCH = 20
@@ -154,7 +147,7 @@ def post_payload(payload: object) -> tuple[int, str]:
             "Content-Type": "application/json",
             "Accept": "application/json",
             "X-Device-Token": device_token(),
-            "User-Agent": "StreetAtlasJtlLaptopBridge/2.1",
+            "User-Agent": "StreetAtlasOwnTracksBridge/2.1",
         },
     )
     try:

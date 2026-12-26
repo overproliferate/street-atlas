@@ -338,7 +338,7 @@ export function RoutePanel({
         onUseLocation={onUseFrom}
         picks={picks}
       />
-      <p className="empty-copy">From defaults to your current location or home until you change it.</p>
+      <p className="empty-copy">From defaults to your current location or the map center until you change it.</p>
       <PlaceField
         label="To"
         value={to}
@@ -631,7 +631,7 @@ export function ShopsPanel({
       <input
         value={notes}
         onChange={(event) => onNotes(event.target.value)}
-        placeholder="Spec notes or tags, e.g. 24h, H-E-B"
+        placeholder="Spec notes or tags, e.g. 24h, grocery"
       />
       <div className="chip-row">
         {([1, 3, 5, 10] as const).map((miles) => (

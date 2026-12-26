@@ -27,11 +27,13 @@ import { MAX_PENDING_DEVICES } from "../lib/allowlist-store";
 import { spawnSync } from "node:child_process";
 import { parseOwnTracksPayload } from "../lib/owntracks";
 import { paceBulkBuy, suggestedBulkMeat } from "../lib/ebt";
-import { applyHebYogurtSeed, isGreekYogurt } from "../lib/heb-seed";
 import { nextSpokenStepIndex } from "../lib/navigation";
 import { DEMO_PINS } from "../lib/pins";
 import { findCheckedShop, shopsMatch } from "../lib/shops";
 import { clientKey, hashSecret, parseForwardedHops, peerIp } from "../lib/rate-limit";
+import { DEFAULT_CENTER } from "../lib/types";
+
+const FIXTURE = { lat: 38.89, lng: -77.04 };
 
 test("query-string API keys are ignored", () => {
   const request = new Request("https://street-atlas.example/api/items?key=secret&apiKey=secret");
@@ -54,7 +56,7 @@ test("device tokens come from X-Device-Token or Basic Auth, never the query stri
     headers: { "X-Device-Token": "device-secret" },
   });
   const basic = new Request("https://street-atlas.example/api/owntracks/ingest", {
-    headers: { Authorization: `Basic ${Buffer.from("justin-s26fe:device-secret").toString("base64")}` },
+    headers: { Authorization: `Basic ${Buffer.from("example-phone:device-secret").toString("base64")}` },
   });
   assert.equal(readDeviceToken(header), "device-secret");
   assert.equal(readDeviceToken(basic), "device-secret");
@@ -67,7 +69,7 @@ test("timing-safe compare rejects mismatched secrets", () => {
 });
 
 test("coordinates coarsen to 2 decimal places", () => {
-  assert.deepEqual(coarsenPoint(27.8006123, -97.3964789), { lat: 27.8, lng: -97.4 });
+  assert.deepEqual(coarsenPoint(38.8895123, -77.0353789), { lat: 38.89, lng: -77.04 });
 });
 
 test("rate limiting ignores the leftmost X-Forwarded-For hop by default", () => {
@@ -99,30 +101,30 @@ test("ingest rate-limit keys can use a hashed device token", () => {
 });
 
 test("GPS mileage ignores poor accuracy and sub-30m jitter", () => {
-  const first = decideMileage(null, { lat: 27.8, lng: -97.4, accuracy: 12, timestamp: "2026-12-20T00:00:00.000Z" });
+  const first = decideMileage(null, { ...FIXTURE, accuracy: 12, timestamp: "2026-12-20T00:00:00.000Z" });
   assert.equal(first.reason, "first-fix");
   const poor = decideMileage(
-    { lat: 27.8, lng: -97.4, accuracy: 12, timestamp: "2026-12-20T00:00:00.000Z" },
-    { lat: 27.81, lng: -97.4, accuracy: 80, timestamp: "2026-12-20T00:01:00.000Z" },
+    { ...FIXTURE, accuracy: 12, timestamp: "2026-12-20T00:00:00.000Z" },
+    { lat: 38.9, lng: -77.04, accuracy: 80, timestamp: "2026-12-20T00:01:00.000Z" },
   );
   assert.equal(poor.reason, "poor-accuracy");
   const jitter = decideMileage(
-    { lat: 27.8, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T00:00:00.000Z" },
-    { lat: 27.80005, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T00:01:00.000Z" },
+    { ...FIXTURE, accuracy: 8, timestamp: "2026-12-20T00:00:00.000Z" },
+    { lat: 38.89005, lng: -77.04, accuracy: 8, timestamp: "2026-12-20T00:01:00.000Z" },
   );
   assert.equal(jitter.reason, "jitter");
   const moved = decideMileage(
-    { lat: 27.8, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T00:00:00.000Z" },
-    { lat: 27.81, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T00:05:00.000Z" },
+    { ...FIXTURE, accuracy: 8, timestamp: "2026-12-20T00:00:00.000Z" },
+    { lat: 38.9, lng: -77.04, accuracy: 8, timestamp: "2026-12-20T00:05:00.000Z" },
   );
   assert.equal(moved.accepted, true);
   assert.ok(moved.miles > 0.5);
 });
 
 test("tank deduction uses active MPG", () => {
-  const gallons = gallonsForMiles(22.9, 22.9);
+  const gallons = gallonsForMiles(25, 25);
   assert.equal(Number(gallons.toFixed(3)), 1);
-  const tank = applyTankDeduction(10, 1, 18.5);
+  const tank = applyTankDeduction(10, 1, 15);
   assert.equal(tank.gallonsRemaining, 9);
 });
 
@@ -131,7 +133,7 @@ test("full-tank fill-ups compute rolling MPG and ignore partial fills", () => {
     gallons: 10,
     milesSince: 250,
     fullTank: true,
-    stationName: "Corpus Christi",
+    stationName: "Example Station",
   });
   assert.ok(full);
   assert.equal(computeFillUpMpg(250, 10, true), 25);
@@ -141,33 +143,36 @@ test("full-tank fill-ups compute rolling MPG and ignore partial fills", () => {
     { ...full!, id: "2", computedMpg: 26, filledAt: "2026-12-10T00:00:00.000Z" },
   ]);
   assert.equal(mpg, 25);
-  assert.equal(rollingMpg([], "2026-12-01T00:00:00.000Z"), 22.9);
+  assert.equal(rollingMpg([], "2026-12-01T00:00:00.000Z"), 25);
 });
 
-test("Lexus default baseline starts from the Dec 20 dashboard reading", () => {
-  assert.equal(DEFAULT_FUEL_PROFILE.odometerMiles, 176197);
-  assert.equal(DEFAULT_FUEL_PROFILE.gallonsOverride, 14.5);
+test("default fuel baseline is a generic unused example profile", () => {
+  assert.equal(DEFAULT_FUEL_PROFILE.vehicleName, "Example Sedan");
+  assert.equal(DEFAULT_FUEL_PROFILE.odometerMiles, 0);
+  assert.equal(DEFAULT_FUEL_PROFILE.gallonsOverride, null);
+  assert.equal(DEFAULT_FUEL_PROFILE.primaryDeviceId, "example-phone");
   const fuel = computeFuelState(DEFAULT_FUEL_PROFILE);
-  assert.equal(fuel.gallonsRemaining, 14.5);
-  assert.equal(Math.round(fuel.tankPercent), 78);
-  const upgraded = upgradeUnusedFuelBaseline({
+  assert.equal(fuel.gallonsRemaining, 15);
+  assert.equal(Math.round(fuel.tankPercent), 100);
+  const unused = {
     ...DEFAULT_FUEL_PROFILE,
     odometerMiles: 0,
     tankPercent: 100,
     gallonsOverride: null,
-  });
-  assert.equal(upgraded.odometerMiles, 176197);
-  assert.equal(upgraded.gallonsOverride, 14.5);
+  };
+  const upgraded = upgradeUnusedFuelBaseline(unused);
+  assert.equal(upgraded.odometerMiles, 0);
+  assert.equal(upgraded.gallonsOverride, null);
 });
 
 test("Premium area average ignores Regular prices and destination cost uses active MPG", () => {
   const prices = [
     {
       id: "1",
-      stationId: "sams",
-      name: "Sam's Club Fuel",
-      lat: 27.8,
-      lng: -97.4,
+      stationId: "warehouse",
+      name: "Example Warehouse Fuel",
+      lat: 38.89,
+      lng: -77.04,
       pricePerGallon: 3.19,
       grade: "premium" as const,
       source: "map",
@@ -177,8 +182,8 @@ test("Premium area average ignores Regular prices and destination cost uses acti
       id: "2",
       stationId: "other",
       name: "Nearby Premium",
-      lat: 27.81,
-      lng: -97.41,
+      lat: 38.9,
+      lng: -77.05,
       pricePerGallon: 3.49,
       grade: "premium" as const,
       source: "map",
@@ -188,63 +193,50 @@ test("Premium area average ignores Regular prices and destination cost uses acti
       id: "3",
       stationId: "regular",
       name: "Regular station",
-      lat: 27.8,
-      lng: -97.4,
+      lat: 38.89,
+      lng: -77.04,
       pricePerGallon: 2.79,
       grade: "regular" as const,
       source: "map",
       updatedAt: "2026-12-20T00:00:00.000Z",
     },
   ];
-  assert.equal(premiumPricesInArea(prices, { lat: 27.8, lng: -97.4 }, 10).length, 2);
-  const average = computePremiumAreaAverage(prices, { lat: 27.8, lng: -97.4 }, 10);
+  assert.equal(premiumPricesInArea(prices, FIXTURE, 10).length, 2);
+  const average = computePremiumAreaAverage(prices, FIXTURE, 10);
   assert.equal(average?.grade, "premium");
   assert.equal(average?.pricePerGallon, 3.34);
-  const oneWay = destinationGasCost({ distanceMiles: 22.9, mpg: 22.9, pricePerGallon: 3.34, tripMode: "one-way" });
+  const oneWay = destinationGasCost({ distanceMiles: 25, mpg: 25, pricePerGallon: 3.34, tripMode: "one-way" });
   assert.equal(Number(oneWay.costUsd?.toFixed(2)), 3.34);
-  const roundTrip = destinationGasCost({ distanceMiles: 22.9, mpg: 22.9, pricePerGallon: 3.34, tripMode: "round-trip" });
+  const roundTrip = destinationGasCost({ distanceMiles: 25, mpg: 25, pricePerGallon: 3.34, tripMode: "round-trip" });
   assert.equal(Number(roundTrip.costUsd?.toFixed(2)), 6.68);
   assert.equal(formatGasGlance(2.14), "~$2.14 gas");
 });
 
 test("checked shops still match after a search returns a new place id", () => {
   const saved = {
-    id: "nominatim-314473990",
-    name: "Sam's Club",
-    lat: 27.7061,
-    lng: -97.4012,
+    id: "example-shop-1",
+    name: "Example Warehouse",
+    lat: 38.8812,
+    lng: -77.0412,
   };
   const nextSearch = {
-    id: "nominatim-315334861",
-    name: "Sam's Club",
-    lat: 27.70612,
-    lng: -97.40118,
+    id: "example-shop-2",
+    name: "Example Warehouse",
+    lat: 38.88122,
+    lng: -77.04118,
   };
   assert.equal(shopsMatch(saved, nextSearch), true);
-  assert.equal(findCheckedShop([saved], nextSearch)?.id, "nominatim-314473990");
+  assert.equal(findCheckedShop([saved], nextSearch)?.id, "example-shop-1");
 });
 
-test("H-E-B Greek yogurt is seeded as already gotten", () => {
-  const pins = applyHebYogurtSeed(DEMO_PINS);
-  const heb = pins.find((pin) => /h-?e-?b/i.test(pin.title));
-  assert.ok(heb);
-  const yogurt = heb?.shoppingItems?.find((item) => isGreekYogurt(item.name));
-  assert.equal(yogurt?.status, "got");
-});
-
-test("H-E-B yogurt is not re-marked gotten after the first seed", () => {
-  const seeded = applyHebYogurtSeed(DEMO_PINS);
-  const heb = seeded.find((pin) => /h-?e-?b/i.test(pin.title));
-  assert.ok(heb);
-  const needed = {
-    ...heb!,
-    shoppingItems: (heb?.shoppingItems ?? []).map((item) =>
-      isGreekYogurt(item.name) ? { ...item, status: "needed" as const } : item,
-    ),
-  };
-  const reloaded = applyHebYogurtSeed([needed], false, false);
-  const yogurt = reloaded[0]?.shoppingItems?.find((item) => isGreekYogurt(item.name));
-  assert.equal(yogurt?.status, "needed");
+test("demo pins use generic public landmarks and synthetic grocery data", () => {
+  assert.equal(DEFAULT_CENTER.lat, 38.8895);
+  assert.equal(DEFAULT_CENTER.lng, -77.0353);
+  assert.equal(DEMO_PINS.length, 3);
+  assert.ok(DEMO_PINS.every((pin) => pin.demo && pin.tags.includes("demo")));
+  assert.ok(DEMO_PINS.some((pin) => pin.title === "Washington Monument"));
+  assert.ok(DEMO_PINS.some((pin) => pin.title === "Example Grocery"));
+  assert.ok(DEMO_PINS.every((pin) => pin.notes.toLowerCase().includes("demo") || pin.tags.includes("demo")));
 });
 
 test("Sam's Club bulk meat pacing splits buys against the EBT balance", () => {
@@ -286,10 +278,10 @@ test("Sam's Club bulk meat pacing splits buys against the EBT balance", () => {
 
 test("spoken navigation advances when GPS reaches the next maneuver", () => {
   const steps = [
-    { instruction: "Head north", name: "", distance: 40, duration: 10, lat: 27.8, lng: -97.4 },
-    { instruction: "Turn left", name: "", distance: 80, duration: 20, lat: 27.8002, lng: -97.4 },
+    { instruction: "Head north", name: "", distance: 40, duration: 10, lat: 38.89, lng: -77.04 },
+    { instruction: "Turn left", name: "", distance: 80, duration: 20, lat: 38.8902, lng: -77.04 },
   ];
-  assert.equal(nextSpokenStepIndex(steps, { lat: 27.8002, lng: -97.4 }, 0, "driving"), 1);
+  assert.equal(nextSpokenStepIndex(steps, { lat: 38.8902, lng: -77.04 }, 0, "driving"), 1);
 });
 
 test("pre-auth ingest rate limit keys on peer IP and ignores caller auth headers", () => {
@@ -317,24 +309,24 @@ test("rate-limit buckets evict expired entries and stay capped", () => {
 
 test("GPS mileage rejects replayed, future, and impossible jumps", () => {
   const now = Date.parse("2026-12-20T12:00:00.000Z");
-  const previous = { lat: 27.8, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T11:59:00.000Z" };
+  const previous = { ...FIXTURE, accuracy: 8, timestamp: "2026-12-20T11:59:00.000Z" };
   const replay = decideMileage(previous, { ...previous, timestamp: "2026-12-20T11:59:00.000Z" }, now);
   assert.equal(replay.reason, "replay");
   const future = decideMileage(
     previous,
-    { lat: 27.801, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T12:06:00.000Z" },
+    { lat: 38.891, lng: -77.04, accuracy: 8, timestamp: "2026-12-20T12:06:00.000Z" },
     now,
   );
   assert.equal(future.reason, "future");
   const jump = decideMileage(
     previous,
-    { lat: 27.86, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T12:10:00.000Z" },
+    { lat: 38.95, lng: -77.04, accuracy: 8, timestamp: "2026-12-20T12:10:00.000Z" },
     Date.parse("2026-12-20T12:10:00.000Z"),
   );
   assert.equal(jump.reason, "jump");
   const speed = decideMileage(
     previous,
-    { lat: 27.83, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T11:59:20.000Z" },
+    { lat: 38.92, lng: -77.04, accuracy: 8, timestamp: "2026-12-20T11:59:20.000Z" },
     now,
   );
   assert.equal(speed.reason, "speed");
@@ -343,16 +335,16 @@ test("GPS mileage rejects replayed, future, and impossible jumps", () => {
 });
 
 test("a >5 km jump re-anchors mileage and the next normal ping counts again", () => {
-  const first = { lat: 27.8, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T12:00:00.000Z" };
-  const jump = { lat: 27.86, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T12:10:00.000Z" };
-  const resume = { lat: 27.87, lng: -97.4, accuracy: 8, timestamp: "2026-12-20T12:20:00.000Z" };
+  const first = { ...FIXTURE, accuracy: 8, timestamp: "2026-12-20T12:00:00.000Z" };
+  const jump = { lat: 38.95, lng: -77.04, accuracy: 8, timestamp: "2026-12-20T12:10:00.000Z" };
+  const resume = { lat: 38.96, lng: -77.04, accuracy: 8, timestamp: "2026-12-20T12:20:00.000Z" };
   const started = nextMileageState(null, first, 0, Date.parse(first.timestamp));
   assert.equal(started.addedMiles, 0);
   const jumped = nextMileageState(started.anchor, jump, started.tripMiles, Date.parse(jump.timestamp));
   assert.equal(jumped.decision.reason, "jump");
   assert.equal(jumped.addedMiles, 0);
   assert.equal(jumped.reanchored, true);
-  assert.equal(jumped.anchor?.lat, 27.86);
+  assert.equal(jumped.anchor?.lat, 38.95);
   assert.equal(jumped.anchor?.timestamp, jump.timestamp);
   const continued = nextMileageState(jumped.anchor, resume, jumped.tripMiles, Date.parse(resume.timestamp));
   assert.equal(continued.decision.accepted, true);
@@ -364,26 +356,26 @@ test("a >5 km jump re-anchors mileage and the next normal ping counts again", ()
 });
 
 test("refreshFuel keeps the server GPS profile instead of stale local state", () => {
-  const server = { ...DEFAULT_FUEL_PROFILE, odometerMiles: 176210, gallonsOverride: 13.2, updatedAt: "2026-12-20T12:00:00.000Z" };
-  const local = { ...DEFAULT_FUEL_PROFILE, odometerMiles: 176197, gallonsOverride: 14.5, updatedAt: "2026-12-20T13:00:00.000Z" };
+  const server = { ...DEFAULT_FUEL_PROFILE, odometerMiles: 120, gallonsOverride: 8.2, updatedAt: "2026-12-20T12:00:00.000Z" };
+  const local = { ...DEFAULT_FUEL_PROFILE, odometerMiles: 100, gallonsOverride: 9.5, updatedAt: "2026-12-20T13:00:00.000Z" };
   const chosen = chooseRefreshFuelProfile(server);
   assert.notEqual(local.odometerMiles, chosen.odometerMiles);
-  assert.equal(chosen.odometerMiles, 176210);
-  assert.equal(chosen.gallonsOverride, 13.2);
+  assert.equal(chosen.odometerMiles, 120);
+  assert.equal(chosen.gallonsOverride, 8.2);
 });
 
 test("bridge URL rules allow local and Tailscale HTTP and require HTTPS elsewhere", () => {
   const script = `
 import importlib.util
-spec = importlib.util.spec_from_file_location("bridge", "scripts/jtl-laptop-bridge.py")
+spec = importlib.util.spec_from_file_location("bridge", "scripts/owntracks-bridge.py")
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
 assert bridge.url_allowed("http://127.0.0.1:3000")
 assert bridge.url_allowed("http://localhost:3000")
-assert bridge.url_allowed("http://100.104.158.30:3000")
-assert bridge.url_allowed("http://jtl-laptop.ts.net")
-assert bridge.url_allowed("https://street-atlas.apps.grok.bot")
-assert not bridge.url_allowed("http://street-atlas.apps.grok.bot")
+assert bridge.url_allowed("http://100.64.0.1:3000")
+assert bridge.url_allowed("http://example-host.ts.net")
+assert bridge.url_allowed("https://street-atlas.example")
+assert not bridge.url_allowed("http://street-atlas.example")
 assert not bridge.url_allowed("http://example.com")
 print("ok")
 `;
@@ -396,7 +388,7 @@ test("bridge first run starts at EOF and caps the retry queue", () => {
   const script = `
 import importlib.util, json, tempfile
 from pathlib import Path
-spec = importlib.util.spec_from_file_location("bridge", "scripts/jtl-laptop-bridge.py")
+spec = importlib.util.spec_from_file_location("bridge", "scripts/owntracks-bridge.py")
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
 with tempfile.TemporaryDirectory() as tmp:
@@ -424,16 +416,16 @@ print("ok")
 test("OwnTracks ingest parser accepts a location object or batch and ignores other types", () => {
   const single = parseOwnTracksPayload({
     _type: "location",
-    tid: "justin-s26fe",
-    lat: 27.8,
-    lon: -97.4,
+    tid: "example-phone",
+    lat: 38.89,
+    lon: -77.04,
     acc: 12,
     tst: 1760000000,
   });
   assert.equal(single.ok, true);
-  if (single.ok) assert.equal(single.pings[0]?.deviceId, "justin-s26fe");
+  if (single.ok) assert.equal(single.pings[0]?.deviceId, "example-phone");
   const batch = parseOwnTracksPayload([
-    { _type: "location", tid: "justin-s26fe", lat: 27.8, lon: -97.4 },
+    { _type: "location", tid: "example-phone", lat: 38.89, lon: -77.04 },
     { _type: "transition", event: "enter" },
   ]);
   assert.equal(batch.ok, true);

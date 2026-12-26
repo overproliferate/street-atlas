@@ -81,7 +81,7 @@ export function ScopeFields({
             list={listId}
             value={businessTag}
             onChange={(event) => onBusinessTag(event.target.value)}
-            placeholder="OCS or a custom tag"
+            placeholder="Studio or a custom tag"
             disabled={scope !== "business"}
           />
         </label>
