@@ -2,13 +2,13 @@ export const SCOPES = ["personal", "business"] as const;
 export type Scope = (typeof SCOPES)[number];
 export type ScopeFilter = "all" | Scope;
 
-export const BUSINESS_TAGS = ["OCS", "Buyerside", "AB", "Proliferate"] as const;
+export const BUSINESS_TAGS = ["Studio", "Shop", "Lab", "Org"] as const;
 
 export const BUSINESS_TAG_LABELS: Record<(typeof BUSINESS_TAGS)[number], string> = {
-  OCS: "Off Camera Studio",
-  Buyerside: "Buyerside",
-  AB: "AethelBio",
-  Proliferate: "Overproliferate",
+  Studio: "Example Studio",
+  Shop: "Example Shop",
+  Lab: "Example Lab",
+  Org: "Example Org",
 };
 
 export function normalizeScope(value: unknown): Scope {

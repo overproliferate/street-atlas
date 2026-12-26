@@ -1,6 +1,5 @@
 import { normalizeBusinessTag, normalizeScope } from "./scope";
 import { sanitizeShoppingItems } from "./shopping";
-import { applyHebYogurtSeed, HEB_SEEDED_KEY } from "./heb-seed";
 import { PIN_CATEGORIES, type Pin, type PinCategory } from "./types";
 
 export const PINS_STORAGE_KEY = "street-atlas.pins.v1";
@@ -10,14 +9,14 @@ export const MAX_IMPORT_BYTES = 1_000_000;
 
 export const DEMO_PINS: Pin[] = [
   {
-    id: "demo-uss-lexington",
-    title: "USS Lexington Museum",
+    id: "demo-washington-monument",
+    title: "Washington Monument",
     category: "Landmark",
-    tags: ["museum", "harbor", "corpus-christi"],
-    lat: 27.814874,
-    lng: -97.388711,
-    address: "2914 N Shoreline Blvd, Corpus Christi, TX 78402",
-    notes: "Public landmark on the bay. Demo pin for street-level fly-to.",
+    tags: ["museum", "national-mall", "demo"],
+    lat: 38.8895,
+    lng: -77.0353,
+    address: "2 15th St NW, Washington, DC 20024",
+    notes: "Generic public landmark demo pin for street-level fly-to.",
     status: "todo",
     shoppingItems: [],
     scope: "personal",
@@ -27,14 +26,14 @@ export const DEMO_PINS: Pin[] = [
     updatedAt: "2026-01-01T00:00:00.000Z",
   },
   {
-    id: "demo-texas-state-aquarium",
-    title: "Texas State Aquarium",
+    id: "demo-lincoln-memorial",
+    title: "Lincoln Memorial",
     category: "Landmark",
-    tags: ["aquarium", "north-beach"],
-    lat: 27.81388,
-    lng: -97.39262,
-    address: "2710 N Shoreline Blvd, Corpus Christi, TX 78402",
-    notes: "Public waterfront landmark across from the Lexington.",
+    tags: ["memorial", "national-mall", "demo"],
+    lat: 38.8893,
+    lng: -77.0502,
+    address: "2 Lincoln Memorial Cir NW, Washington, DC 20037",
+    notes: "Generic public landmark demo pin on the National Mall.",
     status: "todo",
     shoppingItems: [],
     scope: "personal",
@@ -44,14 +43,14 @@ export const DEMO_PINS: Pin[] = [
     updatedAt: "2026-01-01T00:00:00.000Z",
   },
   {
-    id: "demo-mirador-de-la-flor",
-    title: "Mirador de la Flor",
-    category: "Landmark",
-    tags: ["memorial", "selena", "bayfront"],
-    lat: 27.79664,
-    lng: -97.391007,
-    address: "N Shoreline Blvd, Corpus Christi, TX",
-    notes: "Public Selena memorial overlook on the bayfront.",
+    id: "demo-example-grocery",
+    title: "Example Grocery",
+    category: "Personal",
+    tags: ["groceries", "demo"],
+    lat: 38.8897,
+    lng: -77.0091,
+    address: "100 Example Ave, Washington, DC 20001",
+    notes: "Synthetic grocery demo pin. Not a real store or shopping trip.",
     status: "todo",
     shoppingItems: [],
     scope: "personal",
@@ -80,22 +79,13 @@ export function loadPins(): Pin[] {
     const raw = window.localStorage.getItem(PINS_STORAGE_KEY);
     if (!raw) {
       if (!seeded) {
-        const seededPins = applyHebYogurtSeed(DEMO_PINS);
-        window.localStorage.setItem(PINS_STORAGE_KEY, JSON.stringify(seededPins));
+        window.localStorage.setItem(PINS_STORAGE_KEY, JSON.stringify(DEMO_PINS));
         window.localStorage.setItem(SEEDED_STORAGE_KEY, "1");
-        window.localStorage.setItem(HEB_SEEDED_KEY, "1");
-        return seededPins;
+        return DEMO_PINS;
       }
       return [];
     }
-    const parsed = JSON.parse(raw) as unknown;
-    const firstSeed = window.localStorage.getItem(HEB_SEEDED_KEY) !== "1";
-    const pins = firstSeed ? applyHebYogurtSeed(sanitizePins(parsed), true, true) : sanitizePins(parsed);
-    if (firstSeed) {
-      window.localStorage.setItem(PINS_STORAGE_KEY, JSON.stringify(pins));
-      window.localStorage.setItem(HEB_SEEDED_KEY, "1");
-    }
-    return pins;
+    return sanitizePins(JSON.parse(raw) as unknown);
   } catch {
     return [];
   }

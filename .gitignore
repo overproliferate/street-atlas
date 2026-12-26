@@ -29,9 +29,12 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
+*.log
+/logs/
 
-# env files (can opt-in for committing if needed)
+# env files
 .env*
+!.env.example
 
 # vercel
 .vercel
@@ -40,5 +43,19 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# local database
+# local database and state
 .pglite/
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+
+# GPS dumps, OwnTracks traces, and bridge cursors
+*.jsonl
+*.bridge-state.json
+/gps-dumps/
+/owntracks/
+
+# python
+__pycache__/
+*.pyc

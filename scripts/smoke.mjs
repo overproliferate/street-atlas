@@ -49,8 +49,8 @@ await check("unknown ingest device is 403 and write-only", async () => {
     body: JSON.stringify({
       _type: "location",
       tid: "unknown-smoke-device",
-      lat: 27.8006123,
-      lon: -97.3964789,
+      lat: 38.8895123,
+      lon: -77.0353789,
       acc: 10,
     }),
   });
@@ -68,7 +68,7 @@ await check("pending device can be approved", async () => {
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`,
     },
-    body: JSON.stringify({ deviceId: "justin-s26fe", action: "approve", name: "Justin's Galaxy S26 FE" }),
+    body: JSON.stringify({ deviceId: "example-phone", action: "approve", name: "Example Phone" }),
   });
   assert(response.status === 200, `expected 200, got ${response.status} ${response.text}`);
   pairingToken = response.json?.token ?? "";
@@ -81,9 +81,9 @@ await check("approved ingest without token is 401", async () => {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       _type: "location",
-      tid: "justin-s26fe",
-      lat: 27.8,
-      lon: -97.4,
+      tid: "example-phone",
+      lat: 38.89,
+      lon: -77.04,
       acc: 8,
     }),
   });
@@ -100,9 +100,9 @@ await check("approved ingest with header token is 200 and write-only", async () 
     },
     body: JSON.stringify({
       _type: "location",
-      tid: "justin-s26fe",
-      lat: 27.8,
-      lon: -97.4,
+      tid: "example-phone",
+      lat: 38.89,
+      lon: -77.04,
       acc: 8,
       tst: Math.floor(Date.now() / 1000),
     }),
@@ -119,9 +119,9 @@ await check("approved ingest with header token is 200 and write-only", async () 
     body: JSON.stringify([
       {
         _type: "location",
-        tid: "justin-s26fe",
-        lat: 27.81,
-        lon: -97.4,
+        tid: "example-phone",
+        lat: 38.9,
+        lon: -77.04,
         acc: 8,
         tst: Math.floor(Date.now() / 1000) + 60,
       },
@@ -161,7 +161,7 @@ await check("fill-up calibrates MPG", async () => {
 await check("search rate limit ignores spoofed leftmost X-Forwarded-For", async () => {
   let limited = false;
   for (let i = 0; i < 45; i += 1) {
-    const response = await request(`/api/search?q=corpus`, {
+    const response = await request(`/api/search?q=example`, {
       headers: { "X-Forwarded-For": `203.0.113.${i}` },
     });
     if (response.status === 429) {
@@ -193,9 +193,9 @@ await request("/api/fuel/mileage", {
     Authorization: `Bearer ${apiKey}`,
   },
   body: JSON.stringify({
-    odometerMiles: 176197,
-    gallonsOverride: 14.5,
-    tankPercent: (14.5 / 18.5) * 100,
+    odometerMiles: 0,
+    gallonsOverride: null,
+    tankPercent: 100,
   }),
 });
 

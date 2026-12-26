@@ -2,6 +2,7 @@ import { sql } from "./db";
 import { computeFuelState } from "./fuel";
 import { getFuelProfile, saveFuelProfileRow } from "./fuel-store";
 import {
+  BASELINE_MPG,
   computeFillUpMpg,
   milesDrivenForFillUp,
   rollingMpg,
@@ -99,12 +100,12 @@ export async function resetMpgCalibration(): Promise<{ avgMpg: number }> {
   const profile = await getFuelProfile();
   await saveFuelProfileRow({
     ...profile,
-    avgMpg: 22.9,
+    avgMpg: BASELINE_MPG,
     mpgOverride: null,
     mpgResetAt: new Date().toISOString(),
     mpgCalibratedAt: null,
   });
-  return { avgMpg: 22.9 };
+  return { avgMpg: BASELINE_MPG };
 }
 
 function rowToFillUp(row: FillUpRow): FillUp | null {

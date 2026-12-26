@@ -1,23 +1,23 @@
-alter table fuel_profile add column if not exists city_mpg double precision not null default 19;
-alter table fuel_profile add column if not exists highway_mpg double precision not null default 27;
-alter table fuel_profile add column if not exists fuel_grade text not null default 'premium';
-alter table fuel_profile add column if not exists octane_min double precision not null default 91;
-alter table fuel_profile add column if not exists octane_max double precision not null default 93;
+alter table fuel_profile add column if not exists city_mpg double precision not null default 22;
+alter table fuel_profile add column if not exists highway_mpg double precision not null default 30;
+alter table fuel_profile add column if not exists fuel_grade text not null default 'regular';
+alter table fuel_profile add column if not exists octane_min double precision not null default 87;
+alter table fuel_profile add column if not exists octane_max double precision not null default 87;
 
-alter table fuel_profile alter column vehicle_name set default '2008 Lexus ES 350';
-alter table fuel_profile alter column tank_capacity set default 18.5;
-alter table fuel_profile alter column avg_mpg set default 22.9;
+alter table fuel_profile alter column vehicle_name set default 'Example Sedan';
+alter table fuel_profile alter column tank_capacity set default 15;
+alter table fuel_profile alter column avg_mpg set default 25;
 
 update fuel_profile
 set
-  vehicle_name = '2008 Lexus ES 350',
-  tank_capacity = 18.5,
-  avg_mpg = 22.9,
-  city_mpg = 19,
-  highway_mpg = 27,
-  fuel_grade = 'premium',
-  octane_min = 91,
-  octane_max = 93,
+  vehicle_name = 'Example Sedan',
+  tank_capacity = 15,
+  avg_mpg = 25,
+  city_mpg = 22,
+  highway_mpg = 30,
+  fuel_grade = 'regular',
+  octane_min = 87,
+  octane_max = 87,
   updated_at = now()
 where id = 'default'
   and vehicle_name = '2007 Ford Focus'

@@ -21,9 +21,9 @@ Interactive 3D / street-level map for public places, routes, calendar stops, sho
 - Shopping / errand cards on every location
 - All | Personal | Business scope toggle across pins, items, calendar, shops, routes, fuel logs, and requests
 - Fuel & Gas Estimator with tank tracking, nearby stations, logged prices, trip fuel cost, and trip analytics
-- Default vehicle profile: 2008 Lexus ES 350, 18.5 gal tank, 22.9 MPG combined (19 city / 27 highway), Premium Unleaded 91–93 octane. The starting baseline is Justin's Dec 20, 2026 dashboard reading: 176,197 miles and 14.5 gallons (~78% tank). Every field stays editable in the Fuel panel.
+- Default vehicle profile: Example Sedan, 15 gal tank, 25 MPG combined (22 city / 30 highway), Regular unleaded. The starting baseline is a full tank and 0 miles. Every field stays editable in the Fuel panel.
 
-Pins, calendar events, shop checks, and local trip logs stay in this browser's `localStorage`. Shared map items, device pings, fuel profile/prices, fill-ups, and trips use the app database. Search-on-submit uses OpenStreetMap Nominatim. Typeahead suggestions use Photon.
+The default map center and demo pins use generic public landmarks on the National Mall in Washington, DC. Pins, calendar events, shop checks, and local trip logs stay in this browser's `localStorage`. Shared map items, device pings, fuel profile/prices, fill-ups, and trips use the app database. Search-on-submit uses OpenStreetMap Nominatim. Typeahead suggestions use Photon.
 
 ## Item API
 
@@ -42,8 +42,8 @@ Item JSON:
   "type": "task | inner_circle | calendar | shop | pin",
   "title": "string",
   "address": "string",
-  "lat": 27.8006,
-  "lng": -97.3964,
+  "lat": 38.8895,
+  "lng": -77.0353,
   "status": "todo | passed | failed | done | unchecked",
   "statusReason": "string",
   "requestedBy": "string",
@@ -64,13 +64,13 @@ If the API key is not configured, the map still works with local storage and the
 
 ## Fuel and trips
 
-`GET/PUT /api/fuel`, `GET/POST /api/fuel/prices`, `GET/POST /api/fuel/fillups`, `GET/PUT /api/fuel/mileage`, and `GET/POST /api/trips` require header auth. Nearby station search is `GET /api/fuel/stations?lat=&lng=&radius=`. Coordinates sent to Overpass, Nominatim, and Photon are rounded to 2 decimal places (~1.1 km) so exact home coordinates stay off those third-party lookups.
+`GET/PUT /api/fuel`, `GET/POST /api/fuel/prices`, `GET/POST /api/fuel/fillups`, `GET/PUT /api/fuel/mileage`, and `GET/POST /api/trips` require header auth. Nearby station search is `GET /api/fuel/stations?lat=&lng=&radius=`. Coordinates sent to Overpass, Nominatim, and Photon are rounded to 2 decimal places (~1.1 km) so exact coordinates stay off those third-party lookups.
 
 Fuel profile JSON includes `vehicleName`, `tankCapacity`, `avgMpg`, `cityMpg`, `highwayMpg`, `fuelGrade`, `octaneMin`, `octaneMax`, `tankPercent`, `gallonsOverride`, `mpgOverride`, `odometerMiles`, and `primaryDeviceId`.
 
-Station prices are never invented. If no price has been logged, the UI shows **Price not yet logged**. Destination gas cost uses Premium unleaded only: tracked Premium station prices in the current area are averaged, then `(miles / active MPG) * Premium area average` is shown on destination cards and detail panels as `~$2.14 gas`. Per-station Premium prices stay visible with savings versus that area average. Regular 87 prices are ignored for this Lexus.
+Station prices are never invented. If no price has been logged, the UI shows **Price not yet logged**. Destination gas cost uses Premium unleaded only: tracked Premium station prices in the current area are averaged, then `(miles / active MPG) * Premium area average` is shown on destination cards and detail panels as `~$2.14 gas`. Per-station Premium prices stay visible with savings versus that area average. Regular 87 prices are ignored for destination cost.
 
-Incoming OwnTracks pings from the primary device (`justin-s26fe` by default) add haversine miles when accuracy is 50 m or better and the hop is at least 30 m. Estimated gallons are deducted from the tank using the active MPG. Full-tank fill-ups recompute a rolling MPG; **Reset MPG** restores the 22.9 baseline.
+Incoming OwnTracks pings from the primary device (`example-phone` by default) add haversine miles when accuracy is 50 m or better and the hop is at least 30 m. Estimated gallons are deducted from the tank using the active MPG. Full-tank fill-ups recompute a rolling MPG; **Reset MPG** restores the 25 baseline.
 
 Trip JSON:
 
@@ -106,22 +106,24 @@ Unknown device IDs are rejected with `403` and recorded as **Pending**. Approve 
 
 Rate limits key first on a coarse peer bucket, then on the verified hashed device token. Client-supplied leftmost `X-Forwarded-For` values are ignored. Set `STREET_ATLAS_TRUSTED_PROXY_HOPS=1` only when a trusted reverse proxy appends the real client hop.
 
-### JTL-Laptop bridge
+### OwnTracks bridge
 
-Justin’s spare Windows 11 laptop `JTL-Laptop` already receives OwnTracks pings from `justin-s26fe` at `100.104.158.30:8765` and can append them to `C:\Users\jtluj\owntracks-receiver\pings.jsonl`. Forward accepted pings with the stdlib bridge:
+A local OwnTracks receiver can append accepted pings to a jsonl file. Forward those pings with the stdlib bridge:
 
 ```bat
 set STREET_ATLAS_URL=http://127.0.0.1:3000
 set STREET_ATLAS_DEVICE_TOKEN=paste-approved-token-here
-set OWNTRACKS_PINGS_PATH=C:\Users\jtluj\owntracks-receiver\pings.jsonl
-python scripts\jtl-laptop-bridge.py
+set OWNTRACKS_PINGS_PATH=.\pings.jsonl
+python scripts\owntracks-bridge.py
 ```
 
-The same script works when Street Atlas is self-hosted on `JTL-Laptop` behind `tailscale serve` (`STREET_ATLAS_URL=http://127.0.0.1:3000`) or hosted on Grok Build (`STREET_ATLAS_URL=https://street-atlas.apps.grok.bot`). The bridge resumes from a local cursor, retries failed forwards, and only POSTs when new pings arrive. `http://` is allowed only for localhost and Tailscale hosts. Use `--once` to forward unsent lines, `--replay` to resend the file, or `--file=PATH` to override the jsonl path.
+The same script works when Street Atlas is self-hosted behind `tailscale serve` (`STREET_ATLAS_URL=http://127.0.0.1:3000`) or hosted at an HTTPS URL (`STREET_ATLAS_URL=https://street-atlas.example`). The bridge resumes from a local cursor, retries failed forwards, and only POSTs when new pings arrive. `http://` is allowed only for localhost and Tailscale hosts. Use `--once` to forward unsent lines, `--replay` to resend the file, or `--file=PATH` to override the jsonl path.
 
-If Street Atlas is a Grok Build **Private** app, the platform sign-in gate may block non-browser webhook POSTs before they reach `/api/owntracks/ingest`. In that case the cleanest path is to self-host Street Atlas on `JTL-Laptop` and keep ingest on Tailscale, or ask the host to allow this write-only path through the gate. The bridge itself only needs `STREET_ATLAS_URL` plus the header token.
+If Street Atlas is a **Private** app, the platform sign-in gate may block non-browser webhook POSTs before they reach `/api/owntracks/ingest`. In that case the cleanest path is to self-host Street Atlas and keep ingest on Tailscale, or ask the host to allow this write-only path through the gate. The bridge itself only needs `STREET_ATLAS_URL` plus the header token.
 
 ## Develop
+
+Copy `.env.example` to `.env.local` and fill in placeholders. Keep the same environment variable names in every deployment.
 
 ```bash
 npm install
@@ -129,6 +131,7 @@ npm run dev
 ```
 
 ```bash
+npm run lint
 npm run typecheck
 npm test
 npm run build

@@ -50,7 +50,8 @@ export const CATEGORY_COLORS: Record<PinCategory, string> = {
   Other: "#94a3b8",
 };
 
+/** Generic public-landmark demo center: Washington Monument, Washington, DC. */
 export const DEFAULT_CENTER = {
-  lat: 27.8006,
-  lng: -97.3964,
+  lat: 38.8895,
+  lng: -77.0353,
 } as const;

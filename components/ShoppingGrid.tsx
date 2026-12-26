@@ -142,7 +142,7 @@ export default function ShoppingGrid({
             list="business-tags"
             value={businessTag}
             onChange={(event) => setBusinessTag(event.target.value)}
-            placeholder="OCS or a custom tag"
+            placeholder="Studio or a custom tag"
             disabled={scope !== "business"}
           />
         </div>
